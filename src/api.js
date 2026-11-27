@@ -2,11 +2,7 @@
 // Subjects hierarchy on the BOME/BOEN board dashboard. Everything else in the
 // app keeps reading from the mock SEED_DATA - only these endpoints are real.
 
-// Use whatever host the frontend itself was loaded from (localhost, a LAN IP,
-// etc.) instead of hardcoding "localhost" - otherwise a browser on another
-// machine would try to reach its OWN localhost:5000, not this one.
-//const BASE_URL = `http://${window.location.hostname}:5001/api`;
-const BASE_URL = `http://${window.location.hostname}:5001/api`;
+const BASE_URL = "/api";
 
 async function request(path, options) {
   const res = await fetch(`${BASE_URL}${path}`, {
@@ -168,10 +164,10 @@ export function deleteSubject(courseSubjectId) {
   return request(`/subjects/${courseSubjectId}`, { method: "DELETE" });
 }
 
-export function login(username, password) {
+export function login(username, password, captchaToken, captchaAnswer) {
   return request("/login", {
     method: "POST",
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, captchaToken, captchaAnswer }),
   });
 }
 
@@ -382,4 +378,12 @@ export function updateAttendance(attendanceId, payload) {
 
 export function deleteAttendance(attendanceId) {
   return request(`/attendance/${attendanceId}`, { method: "DELETE" });
+}
+
+// --------------------------------------------------------------------------
+// Image CAPTCHA
+// --------------------------------------------------------------------------
+
+export function getCaptcha() {
+  return request("/captcha");
 }

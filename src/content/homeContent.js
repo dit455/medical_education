@@ -33,6 +33,7 @@ import {
   Users,
   Youtube,
 } from "lucide-react";
+import { publicAsset } from "../publicAsset.js";
 
 /* -- Brand / identity ----------------------------------------------------- */
 
@@ -45,8 +46,8 @@ export const SITE = {
   departmentParts: ["Government of Puducherry", "Department of Health & Family Welfare"],
   productName: "Examination Marks System",
   emblems: [
-    { src: "/images/govt_puducherry_black.png", alt: "Government of Puducherry logo" },
-    { src: "/images/institute_seal.png", alt: "MTPG & RIHS institute seal" },
+    { src: publicAsset("images/govt_puducherry_black.png"), alt: "Government of Puducherry logo" },
+    { src: publicAsset("images/institute_seal.png"), alt: "MTPG & RIHS institute seal" },
   ],
   copyright: `© ${new Date().getFullYear()} BOME / BOEN — Government of Puducherry. All rights reserved.`,
   credit: "Content owned and maintained by the Board of Medical Education & Board of Examinations in Nursing, Department of Health & Family Welfare, Government of Puducherry",
@@ -107,7 +108,7 @@ export const HERO_SLIDES = [
     titleMain: "BOME / BOEN",
     body:
       "Ensuring excellence in Medical, Nursing and Allied Health Science education across the Union Territory of Puducherry.",
-    image: "/images/banner.png",
+    image: publicAsset("images/banner.png"),
   },
   /* other hero slides hidden - only one banner image is used
   {
@@ -117,7 +118,7 @@ export const HERO_SLIDES = [
     titleMain: "Healthcare Futures",
     body:
       "Regulating examinations and certification of diploma courses in Nursing and Paramedical Sciences on a single secure platform.",
-    image: "/images/mtpg_rihs_building.webp",
+    image: publicAsset("images/mtpg_rihs_building.webp"),
   },
   {
     id: "digilocker",
@@ -126,7 +127,7 @@ export const HERO_SLIDES = [
     titleMain: "Marks Sheets",
     body:
       "Marks are checked by three officers, signed digitally and sent to students through DigiLocker.",
-    image: "/images/pink_ribbon_awareness.webp",
+    image: publicAsset("images/pink_ribbon_awareness.webp"),
   },
   */
 ];
@@ -271,7 +272,7 @@ export const NEWS = [
 export const ABOUT_CARD = {
   eyebrow: "About Us",
   title: "About BOME / BOEN",
-  image: "/images/carousel_1.jpg",
+  image: publicAsset("images/carousel_1.jpg"),
   body:
     "Autonomous bodies under the Health & Family Welfare Department, Government of Puducherry, responsible for regulating examinations and certification across Nursing, Paramedical and Allied Health Sciences.",
   points: [
@@ -293,16 +294,16 @@ export const GALLERY_SECTION = {
 export const GALLERY = [
   {
     id: "g1",
-    thumb: "/images/gallery/pink_ribbon_awareness_thumb.webp",
-    src: "/images/pink_ribbon_awareness.webp",
-    original: "/images/carousel_2.jpg",
+    thumb: publicAsset("images/gallery/pink_ribbon_awareness_thumb.webp"),
+    src: publicAsset("images/pink_ribbon_awareness.webp"),
+    original: publicAsset("images/carousel_2.jpg"),
     label: "Students and staff holding pink ribbons at an awareness event, Mother Theresa Post Graduate and Research Institute of Health Sciences",
   },
   {
     id: "g2",
-    thumb: "/images/gallery/mtpg_rihs_building_thumb.webp",
-    src: "/images/mtpg_rihs_building.webp",
-    original: "/images/carousel_1.jpg",
+    thumb: publicAsset("images/gallery/mtpg_rihs_building_thumb.webp"),
+    src: publicAsset("images/mtpg_rihs_building.webp"),
+    original: publicAsset("images/carousel_1.jpg"),
     label: "Main building of Mother Theresa Post Graduate and Research Institute of Health Sciences",
   },
 ];
@@ -382,7 +383,7 @@ export const CONTACT_CHANNELS = [
 // dependencies - each should point to its own policy page once authored.
 export const FOOTER_POLICY_LINKS = [
   { id: "p1", label: "Terms & Conditions", href: "/policies/terms.html" },
-  { id: "p2", label: "Privacy Policy", href: "/policies/privacy.html" },
+  { id: "p2", label: "Privacy Policy", href: publicAsset("policies/privacy.html") },
   { id: "p3", label: "Copyright Policy", href: "/policies/copyright.html" },
   { id: "p4", label: "Hyperlinking Policy", href: "/policies/hyperlinking.html" },
   { id: "p5", label: "Accessibility Statement", href: "/policies/accessibility.html" },

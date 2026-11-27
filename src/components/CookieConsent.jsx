@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { publicAsset } from "../publicAsset.js";
 
 // DBIM PRV-01..05 / DPDP Act 2023: cookie & storage consent.
 // Essential storage (login session) is always on. "Preferences" covers the
@@ -93,7 +94,7 @@ export default function CookieConsent() {
             <p>
               We use essential storage to keep you logged in. With your permission, we also remember your language
               and accessibility settings. We do not use advertising or tracking cookies.{" "}
-              <a href="/policies/privacy.html">Privacy Policy</a>
+              <a href={publicAsset("policies/privacy.html")}>Privacy Policy</a>
             </p>
           </div>
           <div className="cc-actions">

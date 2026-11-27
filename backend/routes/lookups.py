@@ -1,7 +1,7 @@
 """Read-only lookup tables (regions, years, exam sems, course/subject masters)."""
 
-from django.contrib.sites import requests
 from flask import Blueprint, jsonify, request
+import requests
 
 from db import get_connection
 from utils import status_to_label
@@ -111,8 +111,6 @@ def get_all_subjects():
     finally:
         conn.close()
 
-
-import requests
 
 @lookups_bp.route("/api/pincode/<pin>", methods=["GET"])
 def pincode_lookup(pin):

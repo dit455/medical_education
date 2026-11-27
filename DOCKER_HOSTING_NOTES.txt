@@ -1,0 +1,491 @@
+EMS DOCKER HOSTING NOTES
+========================
+
+Purpose
+-------
+This file records the deployment problems we encountered and a repeatable
+way to build, start, and diagnose this project. The project is a React/Vite
+frontend, a Flask API, and a MySQL database. Docker Compose starts the
+containers; a separate host-level nginx can route public HTTP traffic to them.
+
+
+Step-by-step guide for hosting the next project
+===============================================
+
+Use this workflow for a new project too. Replace example names, ports, paths,
+and commands with the ones your project actually uses. Do not copy a port
+number without first checking which port the app listens on inside its
+container.
+
+
+Phase 1: Plan the deployment before writing Docker files
+--------------------------------------------------------
+
+Step 1. List the project components.
+   Write down which services are needed, for example:
+
+       frontend: React/Vite, served by nginx
+       api: Flask, Node, Django, etc.
+       db: MySQL or PostgreSQL
+       public proxy: host nginx, if used
+
+   Decide which service needs to be reachable from outside Docker. Usually
+   only the public proxy needs public access. The frontend and API can be
+   exposed on localhost ports for the host nginx to reach. The database
+   normally needs no host port at all.
+
+Step 2. Find each service's real listening port and start command.
+   Check the app configuration, Dockerfile, and startup logs. For every
+   service, record both the container port and, if needed, the host port.
+   Example:
+
+       Flask listens inside container: 5001
+       Host nginx reaches API at:      127.0.0.1:5004
+       Compose mapping:                127.0.0.1:5004:5001
+
+   Remember: HOST_PORT:CONTAINER_PORT. The app must listen on 0.0.0.0 inside
+   the container, not only 127.0.0.1, or Docker port forwarding cannot reach
+   it. A database's container port is generally used by other containers;
+   the host port is a separate, optional mapping.
+
+Step 3. Decide the public URL shape.
+   Pick one before building the frontend:
+
+       whole domain: https://example.com/
+       subpath:      https://example.com/myapp/
+       subdomain:    https://myapp.example.com/
+
+   Frontend build configuration, static files, API URL, and nginx locations
+   must all agree with this choice. Hosting at a subpath needs extra care:
+   configure the frontend build base and check images, fonts, CSS, downloads,
+   links, and client-side routes, not just the first HTML page.
+
+Step 4. Record required environment variables and persistent data.
+   List database host, port, user, database name, secrets, and any upload or
+   generated files that must survive container replacement. Use Compose
+   service names as container-to-container hosts (for example db:3306), not
+   localhost. Plan named volumes or deliberate bind mounts for persistent
+   data.
+
+
+Phase 2: Prepare the project
+----------------------------
+
+Step 5. Add a Dockerfile for each app service.
+   Use a reproducible build. For a frontend, install from the lock file (for
+   npm, npm ci), run the production build, and serve the output with a web
+   server. For a Python API, install the declared requirements and copy the
+   app. Include only files needed by each build.
+
+   Check every Dockerfile COPY source relative to its build context. These
+   are different concepts:
+
+       build context: files Docker is allowed to see
+       Dockerfile:    instructions that copy files from that context
+
+   If a Dockerfile says COPY public/ ./public, public/ must exist inside the
+   chosen context. A correct Dockerfile with the wrong context still fails.
+
+Step 6. Add a .dockerignore.
+   Exclude at least version control data, local dependency directories,
+   generated build output, local virtual environments, caches, and local
+   secrets. Do not accidentally exclude a required source directory or
+   frontend public-assets directory. A smaller clean context builds faster
+   and is less likely to copy private or stale machine-specific files.
+
+Step 7. Check imports and dependencies.
+   Every imported library must be provided by the runtime image. Python
+   packages belong in requirements.txt; JavaScript dependencies must be in
+   package.json and represented in the lock file. Imports must come from the
+   correct package. Run the normal project tests or build before Dockerizing.
+
+Step 8. Configure production startup.
+   Use the production server or production build, not a development server
+   with debug enabled. Confirm the app binds to 0.0.0.0 and uses its intended
+   container port. Set production mode and other necessary environment
+   variables explicitly. Do not put real passwords in source files or commit
+   them to Git.
+
+
+Phase 3: Define Docker Compose
+------------------------------
+
+Step 9. Describe services and their relationships.
+   Give each service a clear name. Within the Compose network, services can
+   reach each other by service name. For example, an API connects to MySQL at
+   db:3306. Do not use localhost for a different container; localhost inside
+   a container means that same container.
+
+Step 10. Add ports only when they are required.
+   A typical public deployment with host nginx can bind app ports to loopback:
+
+       ports:
+         - "127.0.0.1:5005:80"
+
+   Then host nginx can connect to 127.0.0.1:5005, but external clients cannot
+   connect directly to that published app port. If no host nginx is used,
+   publish only the intended public service and configure the firewall.
+   Avoid publishing a database port to the internet. If a database host port
+   is temporarily needed for administration, restrict it to a trusted
+   address and remove it when finished.
+
+Step 11. Add persistent storage for databases and user files.
+   Database containers are replaceable; their data must live in a named
+   volume or deliberate persistent storage. Initialization scripts often
+   run only when the database first initializes an empty data directory.
+   Updating a SQL dump does not necessarily rerun it on an existing volume.
+   Back up data before any operation that could replace or delete storage.
+
+Step 12. Add health checks and dependency behavior thoughtfully.
+   A running container is not necessarily a ready application. A DB health
+   check should verify that the DB accepts connections; the API may depend on
+   that health check. The API should still handle temporary DB outages or
+   restart appropriately. Confirm your installed Compose version supports
+   the chosen Compose file version and dependency condition.
+
+Step 13. Validate Compose before building.
+   On this server, the legacy command is docker-compose 1.25.0, so this
+   project's file has a top-level version: "2.4". Other machines may use the
+   modern "docker compose" plugin and a newer Compose specification. Use the
+   command installed on the deployment machine:
+
+       sudo docker-compose config
+
+   Fix YAML indentation, unsupported options, missing files, port collisions,
+   and invalid build contexts before starting containers.
+
+
+Phase 4: Build, start, and test privately
+-----------------------------------------
+
+Step 14. Build images and start containers.
+   Building alone does not start anything. Use:
+
+       sudo docker-compose up -d --build
+
+   To rebuild only one service:
+
+       sudo docker-compose build api
+       sudo docker-compose up -d api
+
+   Use the actual Compose service name. For a modern plugin, the equivalent
+   command is usually "sudo docker compose up -d --build".
+
+Step 15. Check container state before testing the public URL.
+
+       sudo docker-compose ps -a
+       sudo docker-compose logs --tail=100 db
+       sudo docker-compose logs --tail=100 api
+       sudo docker-compose logs --tail=100 frontend
+
+   Replace these service names with the names in your Compose file. Resolve
+   unhealthy or exited containers first. If a service has no logs/container,
+   confirm it was started; a build command alone does not create it.
+
+Step 16. Test each published service from the server itself.
+   Use curl against the host ports from the Compose file, not guessed ports:
+
+       curl -i http://127.0.0.1:FRONTEND_HOST_PORT/
+       curl -i http://127.0.0.1:API_HOST_PORT/health
+
+   Replace the example paths with the app's actual entry point and health
+   endpoint. A database is normally tested from the API/container network,
+   not through a public HTTP URL. A 404 can mean the service is reachable but
+   the requested path is incorrect; check expected routes and response bodies.
+
+Step 17. Test the API-to-database connection.
+   Check the API logs and use a harmless health/query endpoint. Verify the
+   API uses the Compose database hostname, internal port, database name, and
+   credentials. Confirm schema initialization completed. Don't troubleshoot
+   host nginx until the app works directly through its local published port.
+
+
+Phase 5: Configure the public network and nginx
+-----------------------------------------------
+
+Step 18. Open only required network paths.
+   Check the server firewall and any hosting-provider network firewall. For a
+   typical website, public inbound HTTP/HTTPS is needed on ports 80/443. App
+   and database ports should generally remain private. DNS must resolve to
+   the correct public server when using a domain.
+
+Step 19. Configure host nginx to proxy to the correct host ports.
+   The host-level nginx is distinct from nginx inside a frontend container.
+   Add locations to the correct active server block. Match the exact public
+   URL prefix to the frontend, and send API paths to the API service. Check
+   trailing-slash behavior in proxy_pass: nginx may rewrite the URI depending
+   on whether the upstream URL includes a URI/trailing slash.
+
+   If the app is hosted under a subpath, the frontend build and nginx must
+   agree on whether the prefix is preserved or stripped before serving files.
+   For a single-page app, configure a fallback to its index.html for app
+   routes, while returning 404 for missing static files when appropriate.
+
+Step 20. Test and reload nginx safely.
+
+       sudo nginx -t
+       sudo systemctl reload nginx
+
+   Never reload after a failed config test. Test the host nginx locally with
+   the intended Host header if virtual hosts are configured, and then test
+   through the public IP/domain. Verify both the page and API separately.
+
+Step 21. Enable HTTPS for a public service.
+   Set up a valid certificate for the domain, configure nginx TLS, redirect
+   HTTP to HTTPS where appropriate, and verify renewal. Do not assume a raw
+   public IP can use a domain certificate; follow the certificate provider's
+   requirements.
+
+
+Phase 6: Verify the full app and keep it maintainable
+-----------------------------------------------------
+
+Step 22. Check the browser, not only curl.
+   Open the exact public URL. Use browser developer tools to inspect:
+
+       Network: failed JS/CSS/images/API requests, wrong paths, status codes
+       Console: JavaScript errors, missing exports, CORS or mixed-content errors
+
+   Test login and the main user workflows. A successful HTML response does
+   not prove that frontend assets, API calls, authentication, or DB queries
+   work.
+
+Step 23. Verify the deployed build matches the current source.
+   Rebuild the relevant service after code or configuration changes. Confirm
+   the container was recreated/restarted and inspect its image/logs. Browser
+   caches or an old container can make stale frontend output look like a
+   failed deployment.
+
+Step 24. Plan backups, updates, and rollback.
+   Back up the database and user uploads. Record the last working image/tag
+   or source revision. Prefer a tested rollback over deleting volumes or
+   rebuilding the database from scratch. Document how to restore a backup and
+   test that procedure periodically.
+
+
+Reusable deployment checklist
+-----------------------------
+
+Before deploying:
+   [ ] I know the public URL: domain/IP, path prefix, and HTTP/HTTPS.
+   [ ] I recorded each app's container listening port and startup command.
+   [ ] Each app binds to 0.0.0.0 inside its container.
+   [ ] Dockerfile COPY paths match the selected build context.
+   [ ] Required frontend static/public assets are included in the image.
+   [ ] Dependencies and lock files are present and imports are valid.
+   [ ] Production mode is configured; debug mode is off.
+   [ ] Secrets are outside source control and sample passwords are changed.
+   [ ] Database and uploads have persistent storage and a backup plan.
+   [ ] The database is not exposed publicly without a specific need.
+   [ ] Compose syntax is supported by the installed Docker Compose version.
+   [ ] `sudo docker-compose config` succeeds.
+
+Build and startup:
+   [ ] `sudo docker-compose up -d --build` completes successfully.
+   [ ] `sudo docker-compose ps -a` shows expected services as running/healthy.
+   [ ] Database logs show successful initialization and readiness.
+   [ ] API logs show successful startup and DB connectivity.
+   [ ] Frontend build has no unresolved fatal errors.
+   [ ] Any build warnings about missing exports, paths, or assets are resolved.
+
+Before public release:
+   [ ] Frontend responds on its server-local published port.
+   [ ] API responds on its server-local published port/health route.
+   [ ] API-to-database connectivity and schema are verified.
+   [ ] Host nginx points at the right upstream host ports and URL prefixes.
+   [ ] `sudo nginx -t` succeeds before reload.
+   [ ] Firewall/provider rules allow only required public ports.
+   [ ] HTTPS certificate and redirect are verified, if public HTTPS is used.
+   [ ] Exact public URL loads without 404.
+   [ ] Browser Network and Console show no broken assets/API calls.
+   [ ] Key user workflows have been tested.
+   [ ] Backup and rollback instructions are available.
+
+If something fails:
+   [ ] Identify the first failing layer: browser, public nginx, container,
+       API process, database connection, or database initialization.
+   [ ] Test that layer locally before changing another layer.
+   [ ] Read `docker-compose ps -a` and logs for the failing service.
+   [ ] Check the actual route, port mapping, environment, and health status.
+   [ ] Change one cause at a time; don't delete persistent volumes as a guess.
+
+
+What went wrong and what to learn
+---------------------------------
+
+1. Compose file version and old docker-compose
+   The server uses docker-compose 1.25.0. That legacy command requires a
+   top-level Compose version. Without it, Compose reported "Unsupported
+   config option for services" and "volumes". The file now uses version 2.4.
+   Check compatibility with:
+
+       sudo docker-compose config
+
+2. Docker ports versus ports inside containers
+   A port mapping is HOST_PORT:CONTAINER_PORT. Flask listens on port 5001
+   inside its container, not 5004. The backend mapping is therefore
+   5004:5001. The frontend's nginx listens on container port 80, mapped to
+   host port 5005. MySQL listens on container port 3306; the current Compose
+   file publishes it on host port 3309 for optional local administration.
+   Containers should connect to MySQL at db:3306, not localhost and not
+   host port 3309.
+
+3. There are two nginx layers
+   The frontend container has its own nginx and serves the built React files.
+   The server's public nginx is a separate, host-level service. A working
+   container does not automatically make /ems available on the public IP:
+   public nginx must proxy /ems/ to 127.0.0.1:5005 and /api/ to
+   127.0.0.1:5004. The proxy_pass values should not add a trailing slash here;
+   preserve the original /ems/ and /api/ prefixes.
+
+   Example locations for the host nginx server block:
+
+       location = /ems {
+           return 301 /ems/;
+       }
+
+       location /ems/ {
+           proxy_pass http://127.0.0.1:5005;
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_set_header X-Forwarded-Proto $scheme;
+       }
+
+       location ^~ /api/ {
+           proxy_pass http://127.0.0.1:5004;
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_set_header X-Forwarded-Proto $scheme;
+       }
+
+   Put these inside the correct server { ... } block, then test and reload:
+
+       sudo nginx -t
+       sudo systemctl reload nginx
+
+   If users should reach the app at / instead of typing /ems/, add a root
+   location redirecting / to /ems/. Use the server's real domain/IP in the
+   correct active nginx site; don't replace unrelated server configuration.
+
+4. Vite must know the frontend subpath
+   This app is deployed under /ems/, not /. Vite base is set to /ems/ so
+   generated script and stylesheet URLs resolve under /ems/assets/. Image,
+   policy, and API URLs also need to work at that prefix. When changing the
+   public path, check all absolute paths in JavaScript, CSS, and HTML, then
+   inspect the built dist/index.html and test the actual image URLs.
+
+5. Docker build context matters
+   The frontend Dockerfile needs the React package files/source and the
+   repository public/ assets. Its build context is the repository root, and
+   it uses src/Dockerfile. If a Dockerfile is moved or its build context is
+   changed, re-check every COPY path and verify that public assets are in the
+   resulting image.
+
+6. Backend imports must match installed packages
+   One API module imported requests from django.contrib.sites, although this
+   project does not use Django. That caused ModuleNotFoundError: django.
+   requests is already a declared dependency, so the import was corrected to
+   import requests. When Python reports ModuleNotFoundError, check the
+   traceback's first project file and compare its imports with requirements.
+
+7. MySQL health checks and startup order
+   The API depends on the database health check. If MySQL is unhealthy, the
+   API will not start. Check the database logs and health before investigating
+   the API container:
+
+       sudo docker-compose ps -a
+       sudo docker-compose logs --tail=100 db
+       sudo docker inspect medical_education_db_1
+
+   The database initialization scripts in init-db/ run only when MySQL first
+   creates an empty data directory. Changing an SQL file does not rerun it on
+   an already initialized db_data volume. Do not remove the volume to force
+   reinitialization unless you have a verified backup and are willing to lose
+   its database contents.
+
+8. Building is not the same as starting
+   "docker-compose build" only builds images. It does not create/start the
+   application containers. Use "up -d --build" to build and start. If only
+   one service's source changed, rebuild and restart that service.
+
+9. Public IP address and URL
+   Enter IP octets separated by dots, not slashes. For example:
+
+       http://117.247.187.101/ems/
+
+   The address typed earlier contained a slash where a dot was expected.
+   The trailing slash after ems is also important; nginx redirects /ems to
+   /ems/ when the rule is installed.
+
+10. Build warnings are not always fatal, but must be followed up
+    The frontend build completed while warning that submitFeedback,
+    getStudentDocuments, lookupPincode, and uploadStudentDocument were
+    imported but not exported from api.js. The app can build despite these
+    warnings, but using the affected features can fail in the browser. Ensure
+    each import has a matching exported function, then rebuild and check the
+    browser console. CSS warnings about /ems/images/... being unresolved at
+    build time mean the URL is left for runtime; verify that those files
+    actually load through nginx.
+
+
+Repeatable deployment procedure
+-------------------------------
+
+1. From the project directory, confirm the Compose file is valid:
+
+       sudo docker-compose config
+
+2. Build and start services:
+
+       sudo docker-compose up -d --build
+
+3. Check containers and logs:
+
+       sudo docker-compose ps
+       sudo docker-compose logs --tail=100 db
+       sudo docker-compose logs --tail=100 web
+       sudo docker-compose logs --tail=100 frontend
+
+4. Test each service locally on the server before public nginx:
+
+       curl -I http://127.0.0.1:5005/ems/
+       curl -i http://127.0.0.1:5004/api/regions
+
+   The first request should return the React app (normally HTTP 200). The
+   second should return an API response; an API error can still prove that
+   nginx/networking reached Flask, so inspect its response and backend logs.
+
+5. Test the public nginx configuration:
+
+       sudo nginx -t
+       sudo systemctl reload nginx
+       curl -I http://127.0.0.1/ems/
+       curl -I http://117.247.187.101/ems/
+
+6. From a browser, open:
+
+       http://117.247.187.101/ems/
+
+   If localhost:5005 works but the public URL does not, focus on the active
+   host nginx site, firewall rules for ports 80/443, and any cloud-provider
+   network firewall. If localhost:5005 fails, inspect the frontend container.
+   If the page loads but API calls fail, inspect /api proxying and the web
+   container logs.
+
+
+Security and maintenance reminders
+----------------------------------
+
+- Do not commit real database or administrator passwords. Move secrets to an
+  untracked .env file or the deployment platform's secret store, and ensure
+  .env is ignored by Git. Change any sample/default credentials before
+  exposing the service publicly.
+- Do not expose MySQL to the public internet. If host-side database access is
+  not needed, remove the db ports mapping; containers can still reach db:3306.
+- Keep database backups before schema changes or volume maintenance.
+- Use HTTPS for a public deployment and configure TLS certificates in the
+  host nginx.
+- After code changes, rebuild the affected image and verify both container
+  health and the public URL.
