@@ -40,6 +40,36 @@ def get_categories():
         conn.close()
 
 
+@lookups_bp.route("/api/course-categories", methods=["GET"])
+def get_course_categories():
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT course_category_id, course_category_desc FROM tbl_course_category_master WHERE status_ = 1 ORDER BY course_category_id"
+        )
+        rows = cursor.fetchall()
+        cursor.close()
+        return jsonify([{"id": r[0], "name": r[1]} for r in rows])
+    finally:
+        conn.close()
+
+
+@lookups_bp.route("/api/subject-categories", methods=["GET"])
+def get_subject_categories():
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT subject_category_id, subject_category_desc FROM tbl_subject_category_master WHERE status_ = 1 ORDER BY subject_category_id"
+        )
+        rows = cursor.fetchall()
+        cursor.close()
+        return jsonify([{"id": r[0], "name": r[1]} for r in rows])
+    finally:
+        conn.close()
+
+
 @lookups_bp.route("/api/years", methods=["GET"])
 def get_years():
     conn = get_connection()
@@ -77,14 +107,22 @@ def get_courses():
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        query = "SELECT course_id, course_desc, course_abbr, status_ FROM tbl_course_master"
+        query = """
+            SELECT c.course_id, c.course_desc, c.course_abbr, c.status_,
+                   cc.course_category_desc, c.qualifying_exam, c.duration_months, c.no_of_seats
+            FROM tbl_course_master c
+            LEFT JOIN tbl_course_category_master cc ON cc.course_category_id = c.course_category_id
+        """
         if not include_inactive:
-            query += " WHERE status_ = 1"
+            query += " WHERE c.status_ = 1"
         cursor.execute(query)
         rows = cursor.fetchall()
         cursor.close()
         return jsonify([
-            {"id": r[0], "name": r[1], "abbreviation": r[2], "status": status_to_label(r[3])}
+            {
+                "id": r[0], "name": r[1], "abbreviation": r[2], "status": status_to_label(r[3]),
+                "category": r[4], "qualifyingExam": r[5], "durationMonths": r[6], "seats": r[7],
+            }
             for r in rows
         ])
     finally:
@@ -98,14 +136,18 @@ def get_all_subjects():
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        query = "SELECT subject_id, subject_desc, status_ FROM tbl_subject_master"
+        query = """
+            SELECT s.subject_id, s.subject_desc, s.status_, sc.subject_category_desc
+            FROM tbl_subject_master s
+            LEFT JOIN tbl_subject_category_master sc ON sc.subject_category_id = s.subject_category_id
+        """
         if not include_inactive:
-            query += " WHERE status_ = 1"
+            query += " WHERE s.status_ = 1"
         cursor.execute(query)
         rows = cursor.fetchall()
         cursor.close()
         return jsonify([
-            {"id": r[0], "name": r[1], "status": status_to_label(r[2])}
+            {"id": r[0], "name": r[1], "status": status_to_label(r[2]), "category": r[3]}
             for r in rows
         ])
     finally:
@@ -129,5 +171,3 @@ def pincode_lookup(pin):
     except Exception as e:
         print("PINCODE LOOKUP ERROR:", repr(e), flush=True)
         return jsonify({"error": f"Lookup failed: {e}"}), 502
-
-    

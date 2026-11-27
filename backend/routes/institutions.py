@@ -85,7 +85,8 @@ def verify_institution_otp(cursor, email, otp):
     return None
 
 INSTITUTION_SELECT_SQL = """
-    SELECT i.inst_id, i.inst_name, i.inst_abbr, i.status_, r.region_desc, c.cat_desc
+    SELECT i.inst_id, i.inst_name, i.inst_abbr, i.status_, r.region_desc, c.cat_desc,
+           i.inst_address, i.affiliated_no, i.affiliated_to, i.commencement_date, i.inst_phone, i.inst_email
     FROM tbl_inst_master i
     LEFT JOIN tbl_region_master r ON r.region_id = i.region_id
     LEFT JOIN tbl_category_master c ON c.cat_id = i.cat_id
@@ -93,7 +94,8 @@ INSTITUTION_SELECT_SQL = """
 
 
 def _institution_row_to_dict(row):
-    inst_id, inst_name, inst_abbr, status_, region_desc, cat_desc = row
+    (inst_id, inst_name, inst_abbr, status_, region_desc, cat_desc,
+     address, affiliated_no, affiliated_to, commencement_date, phone, email) = row
     return {
         "id": inst_id,
         "name": inst_name,
@@ -101,7 +103,35 @@ def _institution_row_to_dict(row):
         "region": region_desc,
         "category": cat_desc,
         "status": status_to_label(status_),
+        "address": address,
+        "affiliatedNo": affiliated_no,
+        "affiliatedTo": affiliated_to,
+        "commencementDate": str(commencement_date) if commencement_date else None,
+        "phone": phone,
+        "email": email,
     }
+
+
+def _clean_optional(body):
+    """Optional text fields: blank -> None. Returns (values, error)."""
+    import re
+    from datetime import datetime
+    address = (body.get("address") or "").strip() or None
+    affiliated_no = (body.get("affiliatedNo") or "").strip() or None
+    affiliated_to = (body.get("affiliatedTo") or "").strip() or None
+    phone = (body.get("phone") or "").strip() or None
+    if phone and not re.fullmatch(r"[0-9+\-\s]{6,15}", phone):
+        return None, "Enter a valid phone number."
+    commencement = (body.get("commencementDate") or "").strip() or None
+    if commencement:
+        try:
+            datetime.strptime(commencement, "%Y-%m-%d")
+        except ValueError:
+            return None, "Date of commencement must be a valid date (DD/MM/YYYY)."
+    return {
+        "address": address, "affiliated_no": affiliated_no, "affiliated_to": affiliated_to,
+        "commencement_date": commencement, "phone": phone,
+    }, None
 
 
 @institutions_bp.route("/api/institutions", methods=["GET"])
@@ -148,50 +178,60 @@ def create_institution():
     inst_email = body.get("email")
     abbreviation = body.get("abbreviation")
     region_id = body.get("region_id")
-    cat_id = body.get("category_id")
     board = body.get("board")
     status_label = body.get("status", "Active")
     column = board_column(board)
     status_ = label_to_status(status_label)
     actor = actor_from_body(body)
 
-    if not region_id or not cat_id:
-        return jsonify({"error": "Region and Category are required."}), 400
+    inst_email = (inst_email or "").strip()
+    if not inst_email:
+        return jsonify({"error": "Email ID is required."}), 400
+
+    if not (name or "").strip():
+        return jsonify({"error": "Name of the institution is required."}), 400
+    if not region_id:
+        return jsonify({"error": "Region is required."}), 400
+    extra, err = _clean_optional(body)
+    if err:
+        return jsonify({"error": err}), 400
 
     conn = get_connection()
     try:
         cursor = conn.cursor()
 
-        # Email must be globally unique.
-        cursor.execute(
-            "SELECT inst_id FROM tbl_inst_master WHERE UPPER(TRIM(inst_email)) = UPPER(TRIM(%s)) LIMIT 1",
-            (inst_email or "",),
-        )
-        if cursor.fetchone():
-            cursor.close()
-            return jsonify({"error": "An institution with this email already exists."}), 409
+        # Email (when given) must be globally unique.
+        if inst_email:
+            cursor.execute(
+                "SELECT inst_id FROM tbl_inst_master WHERE UPPER(TRIM(inst_email)) = UPPER(TRIM(%s)) LIMIT 1",
+                (inst_email,),
+            )
+            if cursor.fetchone():
+                cursor.close()
+                return jsonify({"error": "An institution with this email already exists."}), 409
 
-        # Name must be unique unless region OR category differs.
+        # Name must be unique unless the region differs.
         cursor.execute(
             """
             SELECT inst_id FROM tbl_inst_master
             WHERE UPPER(TRIM(inst_name)) = UPPER(TRIM(%s))
-              AND region_id = %s AND cat_id = %s
+              AND region_id = %s
             LIMIT 1
             """,
-            (name or "", region_id, cat_id),
+            (name or "", region_id),
         )
         if cursor.fetchone():
             cursor.close()
-            return jsonify({"error": "An institution with the same name, region and category already exists."}), 409
+            return jsonify({"error": "An institution with the same name and region already exists."}), 409
 
-
-        otp_error = verify_institution_otp(cursor, inst_email, body.get("otp"))
-        if otp_error:
-            conn.commit()
-            cursor.close()
-            return jsonify({"error": otp_error}), 400
-        cursor.execute("DELETE FROM tbl_email_otp WHERE email = %s", ((inst_email or "").strip().lower(),))
+        # OTP check only applies when an email was entered.
+        if inst_email:
+            otp_error = verify_institution_otp(cursor, inst_email, body.get("otp"))
+            if otp_error:
+                conn.commit()
+                cursor.close()
+                return jsonify({"error": otp_error}), 400
+            cursor.execute("DELETE FROM tbl_email_otp WHERE email = %s", (inst_email.strip().lower(),))
 
         cursor.execute("SELECT COALESCE(MAX(inst_id), 0) + 1 FROM tbl_inst_master")
         new_id = cursor.fetchone()[0]
@@ -200,11 +240,14 @@ def create_institution():
         cursor.execute(
             f"""
             INSERT INTO tbl_inst_master
-            (inst_id, inst_name, inst_email, inst_abbr, {column}, {other_column}, region_id, cat_id,
-            created_by, created_date, status_)
-            VALUES (%s, %s, %s, %s, 1, 0, %s, %s, %s, NOW(), %s)
+            (inst_id, inst_name, inst_email, inst_abbr, {column}, {other_column}, region_id,
+            created_by, created_date, status_,
+            inst_address, affiliated_no, affiliated_to, commencement_date, inst_phone)
+            VALUES (%s, %s, %s, %s, 1, 0, %s, %s, NOW(), %s, %s, %s, %s, %s, %s)
             """,
-            (new_id, name, inst_email, abbreviation, region_id, cat_id, actor, status_),
+            (new_id, name, inst_email, abbreviation, region_id, actor, status_,
+             extra["address"], extra["affiliated_no"], extra["affiliated_to"],
+             extra["commencement_date"], extra["phone"]),
         )
         conn.commit()
 
@@ -241,15 +284,16 @@ def create_institution():
         result["approverLogin"] = {"username": approver_username, "password": approver_password}
         # Send the credentials email in the background so the response
         # (and the credentials popup) returns immediately.
-        threading.Thread(
-            target=send_credentials_email,
-            args=(
-                inst_email, name,
-                {"username": creator_username, "password": creator_password},
-                {"username": approver_username, "password": approver_password},
-            ),
-            daemon=True,
-        ).start()
+        if inst_email:
+            threading.Thread(
+                target=send_credentials_email,
+                args=(
+                    inst_email, name,
+                    {"username": creator_username, "password": creator_password},
+                    {"username": approver_username, "password": approver_password},
+                ),
+                daemon=True,
+            ).start()
         return jsonify(result), 201
     finally:
         conn.close()
@@ -261,21 +305,51 @@ def update_institution(institution_id):
     name = body.get("name")
     abbreviation = body.get("abbreviation")
     region_id = body.get("region_id")
-    cat_id = body.get("category_id")
     status_ = label_to_status(body.get("status", "Active"))
     actor = actor_from_body(body)
+
+    # Optional columns are only touched when the request actually sends them,
+    # so a status toggle (which sends only name/region/status) never blanks them.
+    optional_cols = {
+        "address": "inst_address", "affiliatedNo": "affiliated_no", "affiliatedTo": "affiliated_to",
+        "commencementDate": "commencement_date", "phone": "inst_phone",
+    }
+    extra_sql, extra_vals = "", []
+    if any(k in body for k in optional_cols):
+        cleaned, err = _clean_optional(body)
+        if err:
+            return jsonify({"error": err}), 400
+        mapping = {
+            "address": "address", "affiliatedNo": "affiliated_no", "affiliatedTo": "affiliated_to",
+            "commencementDate": "commencement_date", "phone": "phone",
+        }
+        for key, col in optional_cols.items():
+            if key in body:
+                extra_sql += f", {col} = %s"
+                extra_vals.append(cleaned[mapping[key]])
 
     conn = get_connection()
     try:
         cursor = conn.cursor()
         cursor.execute(
             """
+            SELECT 1 FROM tbl_inst_master
+            WHERE UPPER(TRIM(inst_name)) = UPPER(TRIM(%s)) AND region_id <=> %s AND inst_id <> %s
+            LIMIT 1
+            """,
+            (name or "", region_id, institution_id),
+        )
+        if cursor.fetchone():
+            cursor.close()
+            return jsonify({"error": "An institution with the same name and region already exists."}), 409
+        cursor.execute(
+            f"""
             UPDATE tbl_inst_master
-            SET inst_name = %s, inst_abbr = %s, region_id = %s, cat_id = %s, status_ = %s,
-                updated_by = %s, updated_date = NOW()
+            SET inst_name = %s, inst_abbr = %s, region_id = %s, status_ = %s,
+                updated_by = %s, updated_date = NOW(){extra_sql}
             WHERE inst_id = %s
             """,
-            (name, abbreviation, region_id, cat_id, status_, actor, institution_id),
+            (name, abbreviation, region_id, status_, actor, *extra_vals, institution_id),
         )
         conn.commit()
 

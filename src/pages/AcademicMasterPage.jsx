@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { Search, ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { Search, ChevronLeft, ChevronRight, Plus, FileText, ToggleLeft, ToggleRight, Trash2 } from "lucide-react";
 import * as api from "../api.js";
 import ExportMenu from "../components/ExportMenu.jsx";
 import Breadcrumb from "../components/Breadcrumb.jsx";
 import RecordModal from "../components/RecordModal.jsx";
 import StatusToggle from "../components/StatusToggle.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
+import ConfirmDialog from "../components/ConfirmDialog.jsx";
 
 // Read-only "Academic Master" screen. The active tab is driven ENTIRELY by the
 // left sidebar (Institutions / Courses / Subjects), passed in as `initialTab`.
@@ -28,6 +29,11 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
 
   const [addCourseOpen, setAddCourseOpen] = useState(false);
   const [addSubjectOpen, setAddSubjectOpen] = useState(false);
+  const [regions, setRegions] = useState([]);
+  const [editing, setEditing] = useState(null);   // row being viewed / edited
+  const [deleting, setDeleting] = useState(null); // row waiting for delete confirmation
+  const [courseCategories, setCourseCategories] = useState([]);
+  const [subjectCategories, setSubjectCategories] = useState([]);
 
   // Load all three master lists once. include_inactive=true so this admin
   // screen shows every record, Inactive ones included, with their real
@@ -44,27 +50,165 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
     api.getInstitutions(role).then((d) => setData((s) => ({ ...s, institutions: [...d].sort(byName) }))).catch(() => {});
     loadCourses();
     loadSubjects();
+    api.getRegions().then(setRegions).catch(() => setRegions([]));
+    api.getCourseCategories().then(setCourseCategories).catch(() => {});
+    api.getSubjectCategories().then(setSubjectCategories).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role]);
 
+  const wholeNumber = (v) => /^\d+$/.test(String(v).trim()) && Number(v) >= 1;
+
   async function handleAddCourse(values) {
+    if (!(values.name || "").trim()) throw new Error("Name of the course is required.");
+    if (!values.category) throw new Error("Category is required.");
+    const duration = String(values.durationMonths ?? "").trim();
+    const seats = String(values.seats ?? "").trim();
+    if (duration && !wholeNumber(duration)) throw new Error("Duration (in months) must be a whole number.");
+    if (seats && !wholeNumber(seats)) throw new Error("No. of seats must be a whole number.");
     await api.createMasterCourse({
       name: (values.name || "").trim(),
       status: values.status || "Active",
       abbreviation: (values.abbreviation || "").trim(),
+      categoryId: Number(values.category),
+      qualifyingExam: (values.qualifyingExam || "").trim(),
+      durationMonths: duration,
+      seats,
     });
     setAddCourseOpen(false);
     loadCourses();
   }
 
   async function handleAddSubject(values) {
+    if (!(values.name || "").trim()) throw new Error("Name of the subject is required.");
+    if (!values.category) throw new Error("Category is required.");
     await api.createMasterSubject({
       name: (values.name || "").trim(),
       status: values.status || "Active",
+      categoryId: Number(values.category),
     });
     setAddSubjectOpen(false);
     loadSubjects();
   }
+
+  async function handleEditSave(values) {
+    const name = (values.name || "").trim();
+    if (!name) throw new Error("Name is required.");
+    if (tab === "institutions") {
+      const region = regions.find((r) => String(r.id) === String(values.region) || r.name === values.region);
+      if (!region) throw new Error("Region is required.");
+      await api.updateInstitution(editing.id, {
+        name: name.toUpperCase(),
+        abbreviation: (values.abbreviation || "").trim(),
+        region_id: region.id,
+        address: values.address || "",
+        affiliatedNo: values.affiliatedNo || "",
+        affiliatedTo: values.affiliatedTo || "",
+        commencementDate: values.commencementDate || "",
+        phone: values.phone || "",
+        status: values.status || "Active",
+        actor: username,
+      });
+      api.getInstitutions(role).then((d) => setData((s) => ({ ...s, institutions: [...d].sort(byName) }))).catch(() => {});
+    } else if (tab === "courses") {
+      if (!values.category) throw new Error("Category is required.");
+      const duration = String(values.durationMonths ?? "").trim();
+      const seats = String(values.seats ?? "").trim();
+      if (duration && !wholeNumber(duration)) throw new Error("Duration (in months) must be a whole number.");
+      if (seats && !wholeNumber(seats)) throw new Error("No. of seats must be a whole number.");
+      await api.updateCourse(editing.id, {
+        name,
+        status: values.status || "Active",
+        abbreviation: (values.abbreviation || "").trim(),
+        categoryId: Number(values.category),
+        qualifyingExam: (values.qualifyingExam || "").trim(),
+        durationMonths: duration,
+        seats,
+        actor: username,
+      });
+      loadCourses();
+    } else {
+      if (!values.category) throw new Error("Category is required.");
+      await api.updateMasterSubject(editing.id, {
+        name,
+        status: values.status || "Active",
+        categoryId: Number(values.category),
+        actor: username,
+      });
+      loadSubjects();
+    }
+    setEditing(null);
+  }
+
+  async function handleDelete(row) {
+    try {
+      if (tab === "institutions") await api.deleteInstitution(row.id);
+      else if (tab === "courses") await api.deleteMasterCourse(row.id);
+      else await api.deleteMasterSubject(row.id);
+      setData((s) => ({ ...s, [tab]: s[tab].filter((r) => r.id !== row.id) }));
+      setDeleting(null);
+    } catch (err) {
+      setDeleting(null);
+      alert(err.message || "Could not delete this record.");
+    }
+  }
+
+  // Fields + starting values of the View / Edit popup for the active tab.
+  const editConfig = (() => {
+    if (!editing) return null;
+    const catOptions = (list, label) => [{ value: "", label }, ...list.map((c) => ({ value: String(c.id), label: c.name }))];
+    if (tab === "institutions") {
+      return {
+        title: "Edit Institution",
+        required: ["name", "region"],
+        row: { ...editing, status: editing.status || "Active" },
+        fields: [
+          ["name", "Name of the Institution"],
+          ["abbreviation", "Abbreviation"],
+          ["region", "Region", [{ value: "", label: "Select Region" }, ...regions.map((r) => ({ value: String(r.id), label: r.name }))]],
+          ["address", "Address"],
+          ["affiliatedNo", "Affiliated No"],
+          ["affiliatedTo", "Affiliated To"],
+          ["commencementDate", "Date of Commencement"],
+          ["phone", "Phone"],
+          ["status", "Status", ["Active", "Inactive"]],
+        ],
+      };
+    }
+    if (tab === "courses") {
+      return {
+        title: "Edit Course",
+        required: ["name", "category"],
+        row: {
+          ...editing,
+          category: editing.category || "",
+          qualifyingExam: editing.qualifyingExam || "",
+          durationMonths: editing.durationMonths ?? "",
+          seats: editing.seats ?? "",
+          abbreviation: editing.abbreviation || "",
+          status: editing.status || "Active",
+        },
+        fields: [
+          ["name", "Name of the Course"],
+          ["category", "Category", catOptions(courseCategories, "Select Category")],
+          ["qualifyingExam", "Qualifying Exam"],
+          ["durationMonths", "Duration (in months)"],
+          ["seats", "No. of Seats"],
+          ["abbreviation", "Abbreviation"],
+          ["status", "Status", ["Active", "Inactive"]],
+        ],
+      };
+    }
+    return {
+      title: "Edit Subject",
+      required: ["name", "category"],
+      row: { ...editing, category: editing.category || "", status: editing.status || "Active" },
+      fields: [
+        ["name", "Name of the Subject"],
+        ["category", "Category", catOptions(subjectCategories, "Select Category")],
+        ["status", "Status", ["Active", "Inactive"]],
+      ],
+    };
+  })();
 
   async function handleToggleStatus(row) {
     const next = (row.status || "Active") === "Active" ? "Inactive" : "Active";
@@ -101,6 +245,7 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
   }, [tab]);
 
   const meta = TABS[tab];
+  const hasCategory = tab === "courses" || tab === "subjects";
   const rows = data[tab] || [];
 
   const filtered = useMemo(
@@ -114,9 +259,18 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
   function exportData() {
     return {
       title: meta.label,
-      headers: (tab === "institutions" || tab === "courses") ? ["Sl. No", meta.header, "Abbreviation", "Status"] : ["Sl. No", meta.header, "Status"],
-      rows: filtered.map((r, i) =>
-        (tab === "institutions" || tab === "courses") ? [i + 1, r.name, r.abbreviation || "", r.status || "Active"] : [i + 1, r.name, r.status || "Active"]),
+      headers: [
+        "Sl. No", meta.header,
+        ...(tab === "institutions" || tab === "courses" ? ["Abbreviation"] : []),
+        ...(hasCategory ? ["Category"] : []),
+        "Status",
+      ],
+      rows: filtered.map((r, i) => [
+        i + 1, r.name,
+        ...(tab === "institutions" || tab === "courses" ? [r.abbreviation || ""] : []),
+        ...(hasCategory ? [r.category || ""] : []),
+        r.status || "Active",
+      ]),
     };
   }
 
@@ -198,13 +352,15 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
                 <th>Sl. No</th>
                 <th>{meta.header}</th>
                 {(tab === "institutions" || tab === "courses") && <th>Abbreviation</th>}
+                {hasCategory && <th>Category</th>}
                 <th>Status</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
               {pageRows.length === 0 ? (
                 <tr>
-                    <td colSpan={(tab === "institutions" || tab === "courses") ? 4 : 3} className="empty-state">
+                    <td colSpan={4 + (tab === "institutions" || tab === "courses" ? 1 : 0) + (hasCategory ? 1 : 0)} className="empty-state">
                     <div className="table-empty">
                       <span>No records found</span>
                     </div>
@@ -216,9 +372,28 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
                     <td>{(page - 1) * rowsPerPage + i + 1}</td>
                     <td style={{ textTransform: "uppercase" }}>{r.name}</td>
                     {(tab === "institutions" || tab === "courses") && <td>{r.abbreviation || "-"}</td>}
+                    {hasCategory && <td>{r.category || "-"}</td>}
                     <td>
                       {/*<StatusToggle status={r.status || "Active"} onToggle={() => handleToggleStatus(r)} />*/}
                        <StatusBadge status={r.status || "Active"} />
+                    </td>
+                    <td>
+                      <div className="action-group">
+                        <button type="button" className="icon-btn" title="View / Edit" onClick={() => setEditing(r)}>
+                          <FileText size={24} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={(r.status || "Active") === "Active" ? "Set Inactive" : "Set Active"}
+                          onClick={() => handleToggleStatus(r)}
+                        >
+                          {(r.status || "Active") === "Active" ? <ToggleRight size={24} /> : <ToggleLeft size={24} />}
+                        </button>
+                        <button type="button" className="icon-btn danger" title="Delete" onClick={() => setDeleting(r)}>
+                          <Trash2 size={24} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -246,16 +421,46 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
           </div>
         </div>
       </section>
+      {editing && editConfig && (
+        <RecordModal
+          key={`${tab}-${editing.id}`}
+          mode="edit"
+          row={editConfig.row}
+          fields={editConfig.fields}
+          title={editConfig.title}
+          requiredKeys={editConfig.required}
+          cleanNames
+          onClose={() => setEditing(null)}
+          onSave={handleEditSave}
+        />
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete this ${tab === "institutions" ? "institution" : tab === "courses" ? "course" : "subject"}?`}
+          message={
+            tab === "institutions"
+              ? "This also removes the institution's students, marks and login accounts. This action cannot be undone."
+              : "This action cannot be undone. It is blocked if the record is still in use."
+          }
+          onConfirm={() => handleDelete(deleting)}
+          onCancel={() => setDeleting(null)}
+        />
+      )}
       {addCourseOpen && (
         <RecordModal
           mode="add"
-          row={{ name: "", abbreviation: "", status: "Active" }}
+          row={{ name: "", category: "", qualifyingExam: "", durationMonths: "", seats: "", abbreviation: "", status: "Active" }}
           fields={[
-            ["name", "Course"],
+            ["name", "Name of the Course"],
+            ["category", "Category", [{ value: "", label: "Select Category" }, ...courseCategories.map((c) => ({ value: String(c.id), label: c.name }))]],
+            ["qualifyingExam", "Qualifying Exam"],
+            ["durationMonths", "Duration (in months)"],
+            ["seats", "No. of Seats"],
             ["abbreviation", "Abbreviation"],
             ["status", "Status", ["Active", "Inactive"]],
           ]}
           title="Add Course"
+          requiredKeys={["name", "category"]}
           cleanNames
           onClose={() => setAddCourseOpen(false)}
           onSave={handleAddCourse}
@@ -264,12 +469,14 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
       {addSubjectOpen && (
         <RecordModal
           mode="add"
-          row={{ name: "", status: "Active" }}
+          row={{ name: "", category: "", status: "Active" }}
           fields={[
-            ["name", "Subject"],
+            ["name", "Name of the Subject"],
+            ["category", "Category", [{ value: "", label: "Select Category" }, ...subjectCategories.map((c) => ({ value: String(c.id), label: c.name }))]],
             ["status", "Status", ["Active", "Inactive"]],
           ]}
           title="Add Subject"
+          requiredKeys={["name", "category"]}
           cleanNames
           onClose={() => setAddSubjectOpen(false)}
           onSave={handleAddSubject}

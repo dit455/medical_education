@@ -171,11 +171,15 @@ export const ENTITY_FIELDS = {
     ["status", "Status", ["Active", "Inactive"]],
   ],
   institution: [
-    ["name", "Institution"],
+    ["name", "Name of the Institution"],
     ["abbreviation", "Abbreviation"],
-    ["email", "Email"],
     ["region", "Region"],
-    ["category", "Category"],
+    ["address", "Address"],
+    ["affiliatedNo", "Affiliated No"],
+    ["affiliatedTo", "Affiliated To"],
+    ["commencementDate", "Date of Commencement"],
+    ["phone", "Phone"],
+    ["email", "Email ID"],
     ["status", "Status", ["Active", "Inactive"]],
   ],
   course: [
@@ -329,6 +333,12 @@ export const FIELD_LABELS = {
   duration: "Duration",
   semester: "Semester",
   priority: "Priority",
+  iaMax: "Internal Max",
+  iaPass: "Internal Pass",
+  eaMax: "External Max",
+  eaPass: "External Pass",
+  totalMax: "Total Max",
+  totalPass: "Total Pass",
 };
 
 export const SEED_DATA = {

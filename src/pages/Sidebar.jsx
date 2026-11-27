@@ -31,18 +31,18 @@ const BOARD_MENU = [
   {
     label: "Academic Mapping",
     items: [
-      { label: "Institutions", icon: Building2, routeKey: "dashboard", view: "institutions" },
-      { label: "Courses", icon: Layers, routeKey: "dashboard", view: "courses" },
-      { label: "Subjects", icon: BookOpen, routeKey: "dashboard", view: "subjects" },
+      { label: "Course-Subject Mapping", icon: BookOpen, routeKey: "dashboard", view: "course-subject" },
+      { label: "Institution-Course Mapping", icon: Building2, routeKey: "dashboard", view: "inst-course" },
     ],
   },
-  /*{
+  {
     label: "Examination",
     items: [
-      { label: "Exam Schedule", icon: CalendarCheck, routeKey: "schedule-approval" },
-      { label: "Subject Marks", icon: BadgeCheck, routeKey: "subject-marks" },
+      { label: "External Marks Management", icon: BadgeCheck, routeKey: "external-marks" },
+      //{ label: "Exam Schedule", icon: CalendarCheck, routeKey: "schedule-approval" },
+      //{ label: "Subject Marks", icon: BadgeCheck, routeKey: "subject-marks" },
     ],
-  },*/
+  },
   {
     label: "Approval Center",
     items: [

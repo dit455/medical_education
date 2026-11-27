@@ -108,11 +108,35 @@ def apply_create_course(cursor, institution_id, name, status_label="Active", act
     return _course_row_to_dict(cursor.fetchone())
 
 
-def apply_create_master_course(cursor, name, status_label="Active", actor="system", abbreviation=None):
+def _opt_int(value, label):
+    """Optional whole number: blank -> None, otherwise must be a positive integer."""
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        number = int(str(value).strip())
+    except ValueError:
+        raise ValueError(f"{label} must be a whole number.")
+    if number < 1:
+        raise ValueError(f"{label} must be 1 or more.")
+    return number
+
+
+def apply_create_master_course(cursor, name, status_label="Active", actor="system", abbreviation=None,
+                               category_id=None, qualifying_exam=None, duration_months=None, no_of_seats=None):
     """Create a course in tbl_course_master only, with NO institution mapping."""
     if not name or not name.strip():
         raise ValueError("Course name is required.")
     name = name.strip()
+    if not category_id:
+        raise ValueError("Course category is required.")
+    cursor.execute(
+        "SELECT 1 FROM tbl_course_category_master WHERE course_category_id = %s", (category_id,)
+    )
+    if cursor.fetchone() is None:
+        raise ValueError("Invalid course category.")
+    qualifying_exam = (qualifying_exam or "").strip() or None
+    duration_months = _opt_int(duration_months, "Duration (in months)")
+    no_of_seats = _opt_int(no_of_seats, "No. of seats")
     status_ = label_to_status(status_label)
 
     cursor.execute(
@@ -128,10 +152,12 @@ def apply_create_master_course(cursor, name, status_label="Active", actor="syste
         """
         INSERT INTO tbl_course_master
             (course_id, course_desc, course_abbr, bome_status, boen_status,
-             created_by, created_date, status_)
-        VALUES (%s, %s, %s, 0, 0, %s, NOW(), %s)
+             created_by, created_date, status_,
+             course_category_id, qualifying_exam, duration_months, no_of_seats)
+        VALUES (%s, %s, %s, 0, 0, %s, NOW(), %s, %s, %s, %s, %s)
         """,
-        (course_id, name, abbreviation, actor, status_),
+        (course_id, name, abbreviation, actor, status_,
+         category_id, qualifying_exam, duration_months, no_of_seats),
     )
     cursor.execute(
         "SELECT course_id, course_desc, status_ FROM tbl_course_master WHERE course_id = %s",
@@ -140,15 +166,47 @@ def apply_create_master_course(cursor, name, status_label="Active", actor="syste
     return _course_row_to_dict(cursor.fetchone())
 
 
-def apply_update_course(cursor, course_id, name, status_label="Active", actor="system"):
+def apply_update_course(cursor, course_id, name, status_label="Active", actor="system", extra=None):
+    """`extra` = optional master-course fields (only the keys present are changed)."""
     status_ = label_to_status(status_label)
+    extra_sql, extra_vals = "", []
+    if extra:
+        if "name" in extra or name:
+            cursor.execute(
+                "SELECT 1 FROM tbl_course_master WHERE LOWER(TRIM(course_desc)) = LOWER(TRIM(%s)) AND course_id <> %s",
+                (name, course_id),
+            )
+            if cursor.fetchone():
+                raise ValueError("A course with this name already exists.")
+        if "categoryId" in extra:
+            if not extra["categoryId"]:
+                raise ValueError("Course category is required.")
+            cursor.execute(
+                "SELECT 1 FROM tbl_course_category_master WHERE course_category_id = %s", (extra["categoryId"],)
+            )
+            if cursor.fetchone() is None:
+                raise ValueError("Invalid course category.")
+            extra_sql += ", course_category_id = %s"
+            extra_vals.append(extra["categoryId"])
+        if "abbreviation" in extra:
+            extra_sql += ", course_abbr = %s"
+            extra_vals.append((extra["abbreviation"] or "").strip() or None)
+        if "qualifyingExam" in extra:
+            extra_sql += ", qualifying_exam = %s"
+            extra_vals.append((extra["qualifyingExam"] or "").strip() or None)
+        if "durationMonths" in extra:
+            extra_sql += ", duration_months = %s"
+            extra_vals.append(_opt_int(extra["durationMonths"], "Duration (in months)"))
+        if "seats" in extra:
+            extra_sql += ", no_of_seats = %s"
+            extra_vals.append(_opt_int(extra["seats"], "No. of seats"))
     cursor.execute(
-        """
+        f"""
         UPDATE tbl_course_master
-        SET course_desc = %s, status_ = %s, updated_by = %s, updated_date = NOW()
+        SET course_desc = %s, status_ = %s, updated_by = %s, updated_date = NOW(){extra_sql}
         WHERE course_id = %s
         """,
-        (name, status_, actor, course_id),
+        (name, status_, actor, *extra_vals, course_id),
     )
     cursor.execute(
         "SELECT course_id, course_desc, status_ FROM tbl_course_master WHERE course_id = %s",
@@ -256,6 +314,10 @@ def create_master_course():
                 cursor, body.get("name"),
                 body.get("status", "Active"), actor_from_body(body),
                 abbreviation=body.get("abbreviation"),
+                category_id=body.get("categoryId"),
+                qualifying_exam=body.get("qualifyingExam"),
+                duration_months=body.get("durationMonths"),
+                no_of_seats=body.get("seats"),
             )
         except ValueError as exc:
             cursor.close()
@@ -274,12 +336,42 @@ def update_course(course_id):
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        result = apply_update_course(
-            cursor, course_id, body.get("name"), body.get("status", "Active"), actor_from_body(body),
-        )
+        extra_keys = ("categoryId", "abbreviation", "qualifyingExam", "durationMonths", "seats")
+        extra = {k: body[k] for k in extra_keys if k in body} or None
+        try:
+            result = apply_update_course(
+                cursor, course_id, body.get("name"), body.get("status", "Active"), actor_from_body(body),
+                extra=extra,
+            )
+        except ValueError as exc:
+            cursor.close()
+            return jsonify({"error": str(exc)}), (409 if "already exists" in str(exc) else 400)
         conn.commit()
         cursor.close()
         return jsonify(result)
+    finally:
+        conn.close()
+
+
+@courses_bp.route("/api/course-master/<int:course_id>", methods=["DELETE"])
+def delete_master_course(course_id):
+    """Delete a course from the master only when nothing uses it."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        for table, what in (
+            ("tbl_inst_course_map", "an institution"),
+            ("tbl_course_subject_map", "subjects"),
+            ("tbl_student_enrol", "students"),
+        ):
+            cursor.execute(f"SELECT 1 FROM {table} WHERE course_id = %s LIMIT 1", (course_id,))
+            if cursor.fetchone():
+                cursor.close()
+                return jsonify({"error": f"This course is mapped to {what}. Remove that first, or set it Inactive."}), 409
+        cursor.execute("DELETE FROM tbl_course_master WHERE course_id = %s", (course_id,))
+        conn.commit()
+        cursor.close()
+        return jsonify({"ok": True})
     finally:
         conn.close()
 

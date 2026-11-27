@@ -229,10 +229,18 @@ def apply_create_subject(cursor, course_id, subject, year_id, sem_id, priority=N
     )
     prev = {row[0]: {"max": row[1], "pass": row[2], "total": row[3]} for row in cursor.fetchall()}
 
+    # Theory / Practical category of the subject (copied onto each marks row).
+    cursor.execute(
+        "SELECT subject_category_id FROM tbl_subject_master WHERE subject_id = %s", (subject_id,)
+    )
+    cat_row = cursor.fetchone()
+    subject_category_id = cat_row[0] if cat_row else None
+
     # Replace this subject's marks divisions with the supplied set.
     cursor.execute(
         "DELETE FROM tbl_subject_marks WHERE course_subject_id = %s", (map_id,)
     )
+    kept_exam_types = []
     for d in (divisions or []):
         mx = int(d.get("maxMarks") or 0)
         ps = int(d.get("passMarks") or 0)
@@ -248,53 +256,50 @@ def apply_create_subject(cursor, course_id, subject, year_id, sem_id, priority=N
             (map_id, etid, mx, ps, total_marks, effective_date),
         )
 
-        # Write an audit-trail entry: UPDATE when this exam type had prior
-        # marks, otherwise INSERT.
-        old = prev.get(etid)
-        if old is None:
-            payload, signature = _sign_mark_change(
-                cursor, actor, map_id, etid, mx, ps, total_marks, signature_name
-            )
-            cursor.execute(
-                """
-                INSERT INTO tbl_subject_marks_log
-                    (course_subject_id, exam_type_id, new_max_marks, new_pass_marks,
-                     new_total_marks, action_, changed_by, changed_date,
-                     signed_by, signed_payload, signature_, signed_date, signature_name)
-                VALUES (%s, %s, %s, %s, %s, 'INSERT', %s, NOW(),
-                        %s, %s, %s, NOW(), %s)
-                """,
-                (map_id, etid, mx, ps, total_marks, actor,
-                 actor, payload, signature, signature_name),
-            )
-        elif old["max"] != mx or old["pass"] != ps or old["total"] != total_marks:
-            payload, signature = _sign_mark_change(
-                cursor, actor, map_id, etid, mx, ps, total_marks, signature_name
-            )
-            cursor.execute(
-                """
-                INSERT INTO tbl_subject_marks_log
-                    (course_subject_id, exam_type_id, old_max_marks, old_pass_marks,
-                     old_total_marks, new_max_marks, new_pass_marks, new_total_marks,
-                     action_, changed_by, changed_date,
-                     signed_by, signed_payload, signature_, signed_date, signature_name)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'UPDATE', %s, NOW(),
-                        %s, %s, %s, NOW(), %s)
-                """,
-                (map_id, etid, old["max"], old["pass"], old["total"],
-                 mx, ps, total_marks, actor,
-                 actor, payload, signature, signature_name),
-            )
+        # Store max / pass marks of this exam type (Internal / External) in tbl_exam_marks_master.
+        cursor.execute(
+            """
+            INSERT INTO tbl_exam_marks_master
+                (inst_id, course_id, subject_id, course_subject_id, exam_type_id,
+                 max_marks, min_marks, subject_category_id,
+                 created_by, created_date, status_)
+            VALUES (NULL, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), 1)
+            ON DUPLICATE KEY UPDATE
+                max_marks = VALUES(max_marks), min_marks = VALUES(min_marks),
+                subject_category_id = VALUES(subject_category_id),
+                updated_by = VALUES(created_by), updated_date = NOW(), status_ = 1
+            """,
+            (course_id, subject_id, map_id, etid, mx, ps, subject_category_id, actor),
+        )
+        kept_exam_types.append(etid)
+
+    # Drop rows for exam types that are no longer part of this subject
+    # (rows that stay keep their id, so student marks stay linked).
+    if kept_exam_types:
+        placeholders = ", ".join(["%s"] * len(kept_exam_types))
+        cursor.execute(
+            f"DELETE FROM tbl_exam_marks_master WHERE course_subject_id = %s AND exam_type_id NOT IN ({placeholders})",
+            (map_id, *kept_exam_types),
+        )
+    else:
+        cursor.execute("DELETE FROM tbl_exam_marks_master WHERE course_subject_id = %s", (map_id,))
 
     cursor.execute(SUBJECT_SELECT_SQL + " WHERE m.course_subject_id = %s", (map_id,))
     return _subject_row_to_dict(cursor.fetchone(), cursor)
 
 
-def apply_create_master_subject(cursor, subject, status_label="Active", actor="system"):
+def apply_create_master_subject(cursor, subject, status_label="Active", actor="system", category_id=None):
     """Create a subject in tbl_subject_master only, with NO course mapping."""
     subject = (subject or "").strip()
     if not subject:
         raise ValueError("Subject name is required.")
+    if not category_id:
+        raise ValueError("Subject category is required.")
+    cursor.execute(
+        "SELECT 1 FROM tbl_subject_category_master WHERE subject_category_id = %s", (category_id,)
+    )
+    if cursor.fetchone() is None:
+        raise ValueError("Invalid subject category.")
     status_ = label_to_status(status_label)
 
     cursor.execute(
@@ -310,10 +315,10 @@ def apply_create_master_subject(cursor, subject, status_label="Active", actor="s
         """
         INSERT INTO tbl_subject_master
             (subject_id, subject_desc, bome_status, boen_status,
-             created_by, created_date, status_)
-        VALUES (%s, %s, 0, 0, %s, NOW(), %s)
+             created_by, created_date, status_, subject_category_id)
+        VALUES (%s, %s, 0, 0, %s, NOW(), %s, %s)
         """,
-        (subject_id, subject, actor, status_),
+        (subject_id, subject, actor, status_, category_id),
     )
     return {"id": subject_id, "name": subject, "status": status_to_label(status_)}
 
@@ -426,6 +431,7 @@ def create_master_subject():
             result = apply_create_master_subject(
                 cursor, body.get("name") or body.get("subject"),
                 body.get("status", "Active"), actor_from_body(body),
+                category_id=body.get("categoryId"),
             )
         except ValueError as exc:
             cursor.close()
@@ -475,6 +481,72 @@ def update_subject(course_subject_id):
         conn.close()
 
 
+@subjects_bp.route("/api/subject-master/<int:subject_id>", methods=["PUT"])
+def update_master_subject(subject_id):
+    body = request.get_json(force=True) or {}
+    name = (body.get("name") or "").strip()
+    category_id = body.get("categoryId")
+    status_ = label_to_status(body.get("status", "Active"))
+    actor = actor_from_body(body)
+    if not name:
+        return jsonify({"error": "Subject name is required."}), 400
+    if not category_id:
+        return jsonify({"error": "Subject category is required."}), 400
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM tbl_subject_category_master WHERE subject_category_id = %s", (category_id,)
+        )
+        if cursor.fetchone() is None:
+            cursor.close()
+            return jsonify({"error": "Invalid subject category."}), 400
+        cursor.execute(
+            "SELECT 1 FROM tbl_subject_master WHERE LOWER(TRIM(subject_desc)) = LOWER(TRIM(%s)) AND subject_id <> %s",
+            (name, subject_id),
+        )
+        if cursor.fetchone():
+            cursor.close()
+            return jsonify({"error": "A subject with this name already exists."}), 409
+        cursor.execute(
+            """
+            UPDATE tbl_subject_master
+            SET subject_desc = %s, subject_category_id = %s, status_ = %s,
+                updated_by = %s, updated_date = NOW()
+            WHERE subject_id = %s
+            """,
+            (name, category_id, status_, actor, subject_id),
+        )
+        conn.commit()
+        cursor.close()
+        return jsonify({"id": subject_id, "status": status_to_label(status_)})
+    finally:
+        conn.close()
+
+
+@subjects_bp.route("/api/subject-master/<int:subject_id>", methods=["DELETE"])
+def delete_master_subject(subject_id):
+    """Delete a subject from the master only when nothing uses it."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        for table, what in (
+            ("tbl_course_subject_map", "a course"),
+            ("tbl_student_marks", "student marks"),
+            ("tbl_exam_schedule", "an exam schedule"),
+        ):
+            cursor.execute(f"SELECT 1 FROM {table} WHERE subject_id = %s LIMIT 1", (subject_id,))
+            if cursor.fetchone():
+                cursor.close()
+                return jsonify({"error": f"This subject is used in {what}. Remove that first, or set it Inactive."}), 409
+        cursor.execute("DELETE FROM tbl_subject_master WHERE subject_id = %s", (subject_id,))
+        conn.commit()
+        cursor.close()
+        return jsonify({"ok": True})
+    finally:
+        conn.close()
+
+
 @subjects_bp.route("/api/subject-master/<int:subject_id>/status", methods=["PUT"])
 def update_master_subject_status(subject_id):
     body = request.get_json(force=True) or {}
@@ -508,31 +580,5 @@ def delete_subject(course_subject_id):
         conn.commit()
         cursor.close()
         return jsonify({"ok": True})
-    finally:
-        conn.close()
-
-
-@subjects_bp.route("/api/marks-log/<int:log_id>/verify", methods=["GET"])
-def verify_mark_signature(log_id):
-    from crypto_sign import verify_payload
-    conn = get_connection()
-    try:
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT l.signed_payload, l.signature_, k.public_key
-            FROM tbl_subject_marks_log l
-            JOIN tbl_user_keys k ON k.user_id = l.signed_by
-            WHERE l.log_id = %s
-            """,
-            (log_id,),
-        )
-        row = cursor.fetchone()
-        cursor.close()
-        if not row or not row[0]:
-            return jsonify({"verified": False, "reason": "no signature on this entry"}), 404
-        payload, signature, public_key = row
-        ok = verify_payload(public_key, payload, signature)
-        return jsonify({"log_id": log_id, "verified": ok})
     finally:
         conn.close()

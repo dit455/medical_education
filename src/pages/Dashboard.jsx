@@ -28,6 +28,8 @@ import RecordPickModal from "../components/RecordPickModal.jsx";
 import ListViewModal from "../components/ListViewModal.jsx";
 import ViewStudentsModal from "../components/ViewStudentsModal.jsx";
 import SubjectMapModal from "../components/SubjectMapModal.jsx";
+import CourseSubjectMapping from "./CourseSubjectMapping.jsx";
+import InstitutionCourseMapping from "./InstitutionCourseMapping.jsx";
 import AddSubjectModal from "../components/AddSubjectModal.jsx";
 import CascadeEditModal from "../components/CascadeEditModal.jsx";
 import ConfirmDialog from "../components/ConfirmDialog.jsx";
@@ -288,11 +290,10 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
     () =>
       ENTITY_FIELDS.institution
         .map(([key, label, options]) => {
-          if (key === "region") return [key, label, regionOptions];
-          if (key === "category") return [key, label, categoryOptions];
+          if (key === "region") return [key, label, [{ value: "", label: "Select Region" }, ...regionOptions]];
           return [key, label, options];
         }),
-    [regionOptions, categoryOptions],
+    [regionOptions],
   );
   const subjectFields = useMemo(
     () =>
@@ -338,38 +339,50 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
 
     async function saveInstitution(values) {
     const email = (values.email || "").trim();
+    // Email is optional, but when entered it must be a Gmail address.
     if (!/^[^\s@]+@gmail\.com$/i.test(email)) {
       alert("Please enter a valid Gmail address ending in @gmail.com");
       throw new Error("Invalid email");
     }
+    if (!(values.name || "").trim()) {
+      alert("Name of the institution is required.");
+      throw new Error("Name required");
+    }
+    const regionId = resolveRegionId(values.region);
+    if (!regionId) {
+      alert("Region is required.");
+      throw new Error("Region required");
+    }
     const norm = (v) => (v || "").trim().toUpperCase();
     const others = institutions.filter((i) => String(i.id) !== String(values.id));
 
-    // Email must be unique on its own.
-    const emailClash = others.some((i) => norm(i.email) === norm(values.email));
+    // Email (when given) must be unique on its own.
+    const emailClash = email && others.some((i) => norm(i.email) === norm(email));
     if (emailClash) {
       alert("This email is already registered to another institution.");
       throw new Error("Duplicate email");
     }
 
-    // A full duplicate = same name, region and category.
+    // A duplicate = same name and region.
+    const regionName = regions.find((r) => r.id === regionId)?.name;
     const fullDuplicate = others.some(
-      (i) =>
-        norm(i.name) === norm(values.name) &&
-        norm(i.region) === norm(values.region) &&
-        norm(i.category) === norm(values.category)
+      (i) => norm(i.name) === norm(values.name) && norm(i.region) === norm(regionName)
     );
     if (fullDuplicate) {
-      alert("An institution with the same name, region and category already exists.");
+      alert("An institution with the same name and region already exists.");
       throw new Error("Duplicate institution");
     }
     const payload = {
       name: (values.name || "").toUpperCase(),
-      email: values.email,
+      email,
       otp: values.otp,
       abbreviation: (values.abbreviation || "").trim(),
-      region_id: resolveRegionId(values.region),
-      category_id: resolveCategoryId(values.category),
+      region_id: regionId,
+      address: values.address || "",
+      affiliatedNo: values.affiliatedNo || "",
+      affiliatedTo: values.affiliatedTo || "",
+      commencementDate: values.commencementDate || "",
+      phone: values.phone || "",
       status: values.status || "Active",
       board: role,
       actor: username,
@@ -406,8 +419,8 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
     const nextStatus = row.status === "Inactive" ? "Active" : "Inactive";
     await api.updateInstitution(row.id, {
       name: row.name,
+      abbreviation: row.abbreviation,
       region_id: resolveRegionId(row.region),
-      category_id: resolveCategoryId(row.category),
       status: nextStatus,
       actor: username,
     });
@@ -907,6 +920,13 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
     selectedCourse && view === "subjects" && { label: "Subjects" },
   ].filter(Boolean);
 
+  const isMappingView = view === "course-subject" || view === "inst-course";
+  const mappingCrumbs = [
+    { label: "Dashboard", onClick: () => setView("overview") },
+    { label: "Academic Mapping" },
+    { label: view === "course-subject" ? "Course-Subject Mapping" : "Institution-Course Mapping" },
+  ];
+
   const tableConfig = {
     institutions: {
       title: "Institution Master",
@@ -1127,7 +1147,7 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
               Back
             </button>
           )}
-          <Breadcrumb items={breadcrumbs} />
+          <Breadcrumb items={isMappingView ? mappingCrumbs : breadcrumbs} />
           
         </div>
         <StatusBadge status={role} />
@@ -1165,20 +1185,13 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
           <div className="overview-group">
             <p className="eyebrow">Academic Mapping</p>
             <div className="overview-module-grid">
-              <button className="overview-module-tile" style={{ "--fc": "#12A37F", "--fb": "#e8f7f1" }} onClick={goToInstitutions}>
-                <span className="overview-module-icon"><Building2 size={24} /></span>
-                <span>Institutions</span>
-         
-              </button>
-              <button className="overview-module-tile" style={{ "--fc": "#12A37F", "--fb": "#e8f7f1" }} onClick={() => setView("courses")}>
-                <span className="overview-module-icon"><Layers size={24} /></span>
-                <span>Courses</span>
-           
-              </button>
-              <button className="overview-module-tile" style={{ "--fc": "#12A37F", "--fb": "#e8f7f1" }} onClick={() => setView("subjects")}>
+              <button className="overview-module-tile" style={{ "--fc": "#12A37F", "--fb": "#e8f7f1" }} onClick={() => setView("course-subject")}>
                 <span className="overview-module-icon"><BookOpen size={24} /></span>
-                <span>Subjects</span>
-             
+                <span>Course-Subject Mapping</span>
+              </button>
+              <button className="overview-module-tile" style={{ "--fc": "#12A37F", "--fb": "#e8f7f1" }} onClick={() => setView("inst-course")}>
+                <span className="overview-module-icon"><Building2 size={24} /></span>
+                <span>Institution-Course Mapping</span>
               </button>
             </div>
           </div>
@@ -1217,7 +1230,10 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
         </div>
       )}
 
-      {view !== "overview" && (
+      {view === "course-subject" && <CourseSubjectMapping role={role} username={username} />}
+      {view === "inst-course" && <InstitutionCourseMapping role={role} username={username} />}
+
+      {["institutions", "courses", "subjects"].includes(view) && (
         <div className="master-workspace">
           <DataTable
             key={`${view}-${selectedInstitutionIdResolved || "all"}-${selectedCourseIdResolved || "all"}`}
@@ -1272,6 +1288,7 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
           row={addModal.row}
           fields={addModalConfig[addModal.type].fields}
           title={addModalConfig[addModal.type].title}
+          requiredKeys={[]}
           cleanNames
           emailOtp={addModal.type === "institution"}
           onClose={() => setAddModal(null)}
@@ -1284,6 +1301,7 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
           row={formModal.row}
           fields={entityForm[formModal.entity].fields}
           title={entityForm[formModal.entity].title}
+          requiredKeys={formModal.entity === "institution" ? ["name", "region", "email"] : []}
           cleanNames
           emailOtp={formModal.entity === "institution" && formModal.mode === "add"}
           onClose={() => {
