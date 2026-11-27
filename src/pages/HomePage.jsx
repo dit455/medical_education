@@ -24,6 +24,7 @@ import BhashiniTranslator from "../components/BhashiniTranslator.jsx";
 import ImageCaptcha from "../components/ImageCaptcha.jsx";
 import * as api from "../api.js";
 import { openCookieSettings } from "../components/CookieConsent.jsx";
+import { publicAsset } from "../publicAsset.js";
 
 import { useHomeStats } from "../hooks/useHomeStats.js";
 import {
@@ -295,7 +296,7 @@ function Masthead({ onNavigate, onLoginClick }) {
     <header className="pub-masthead">
       <div className="pub-shell">
         <div className="pub-brand">
-          <img className="pub-state-emblem" src="/images/emblem_black.png" alt="State Emblem of India" width="58" height="112" />
+          <img className="pub-state-emblem" src={publicAsset("images/emblem_black.png")} alt="State Emblem of India" width="58" height="112" />
           {/* <span className="pub-lockup-divider" aria-hidden="true" /> */}
           <div className="pub-brand-text">
             <h1>
@@ -316,7 +317,7 @@ function Masthead({ onNavigate, onLoginClick }) {
           </div>
           <img
             className="pub-state-logo"
-            src="/images/govt_puducherry_black.png"
+            src={publicAsset("images/govt_puducherry_black.png")}
             alt="Government of Puducherry logo"
             width="71"
             height="87"

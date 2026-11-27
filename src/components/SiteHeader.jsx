@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, LogOut, UserRound, KeyRound, Search } from "lucide-react";
+import { publicAsset } from "../publicAsset.js";
 
 // ACC-04: header search on every page – opens the homepage with results
 function HeaderSearch({ newTab = false }) {
   return (
     <form
       className="hdr-search"
-      action="/"
+      action={import.meta.env.BASE_URL}
       method="get"
       role="search"
       target={newTab ? "_blank" : undefined}
@@ -29,7 +30,7 @@ export default function SiteHeader({ showSearch = true, compact = false, role, i
             <div className="app-header-brand">
             <img
               className="hdr-emblem"
-              src="/images/emblem_black.png" width="40" height="78"
+              src={publicAsset("images/emblem_black.png")} width="40" height="78"
               alt="State Emblem of India"
             />
             <div className="app-header-title">
@@ -38,7 +39,7 @@ export default function SiteHeader({ showSearch = true, compact = false, role, i
             </div>
             <img
               className="hdr-state-logo"
-              src="/images/govt_puducherry_black.png" width="57" height="70"
+              src={publicAsset("images/govt_puducherry_black.png")} width="57" height="70"
               alt="Government of Puducherry logo"
             />
           </div>
@@ -74,7 +75,7 @@ export default function SiteHeader({ showSearch = true, compact = false, role, i
           <div className="identity-logo-shell identity-logo-left">
             <img
               className="identity-logo-img identity-logo-emblem"
-              src="/images/emblem_black.png" width="40" height="78"
+              src={publicAsset("images/emblem_black.png")} width="40" height="78"
               alt="Government emblem"
             />
           </div>
@@ -88,7 +89,7 @@ export default function SiteHeader({ showSearch = true, compact = false, role, i
           </div>
           <img
             className="hdr-state-logo"
-            src="/images/govt_puducherry_black.png" width="57" height="70"
+            src={publicAsset("images/govt_puducherry_black.png")} width="57" height="70"
             alt="Government of Puducherry logo"
            />
         </div>

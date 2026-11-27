@@ -1,0 +1,49 @@
+version: "2.4"
+
+services:
+  web:
+    build: .
+    ports:
+      - "5004:5001"
+    environment:
+      # Use the service name 'db' as the host in your Flask DB URI
+      - PYTHONUNBUFFERED=1
+      #- FLASK_DEBUG=1
+      - DB_HOST=db
+      - DB_PORT=3306
+      - DB_USER=root
+      - DB_PASSWORD=admin123
+      - DB_NAME=ems_dev
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+  frontend:
+    build:
+      context: .
+      dockerfile: src/Dockerfile
+    ports:
+      - "5005:80"
+    restart: always
+
+  db:
+    image: mysql:8.0
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: admin123
+      MYSQL_DATABASE: ems_dev
+    ports:
+      - "3309:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+      # MySQL imports SQL files here when the data volume is initialized
+      - ./init-db:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping --host=127.0.0.1 --user=root --password=\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+volumes:
+  db_data:
