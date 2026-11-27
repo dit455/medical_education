@@ -96,12 +96,11 @@ export default function StudentEditModal({
     }
 
     const email = (values.studentEmail || "").trim();
-    if (!email) found.studentEmail = "Email is required.";
-    else if (!EMAIL_PATTERN.test(email)) found.studentEmail = "Enter a valid email, e.g. name@example.com.";
+    if (email && !EMAIL_PATTERN.test(email)) found.studentEmail = "Enter a valid email, e.g. name@example.com.";
 
     const mobile = (values.studentMobile || "").trim();
-    if (!mobile) found.studentMobile = "Mobile number is required.";
-    else if (!MOBILE_PATTERN.test(mobile)) found.studentMobile = "Enter a valid 10-digit mobile number starting with 6–9.";
+    if (mobile && !MOBILE_PATTERN.test(mobile)) found.studentMobile = "Enter a valid 10-digit mobile number starting with 6–9.";
+
     setErrors(found);
     return Object.keys(found).length === 0;
   }

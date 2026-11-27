@@ -2,7 +2,9 @@
 import { BOARD_ROLES } from "./data.js";
 
 export function getUploadUrl(path) {
-  return `/api/uploads/${String(path).replace(/^\/+/, "")}`;
+  // Files are served by the Flask backend (port 5001), not by the frontend
+  // server - same host rule as BASE_URL in api.js.
+  return `http://${window.location.hostname}:5001/api/uploads/${String(path).replace(/^\/+/, "")}`;
 }
 
 // Groups an array of objects by the given field name, e.g. groupByField(routes, "group").

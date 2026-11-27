@@ -6,7 +6,7 @@ import StatusBadge from "../components/StatusBadge.jsx";
 import StudentEditModal from "../components/StudentEditModal.jsx";
 import ExportMenu from "../components/ExportMenu.jsx";
 
-const STATUS_FILTERS = ["Active", "Inactive", "Draft", "Submitted", "Verified", "Approved"];
+const STATUS_FILTERS = ["Active", "Inactive"];
 
 // Lists every student registered at this institution, with search, status
 // filter, rows selector, PDF export, pagination, and a merged view+edit modal.
@@ -19,6 +19,9 @@ export default function StudentManagementPage({ institutionId, username }) {
   const [deleting, setDeleting] = useState(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
+  const [courseFilter, setCourseFilter] = useState("All");
+  const [yearFilter, setYearFilter] = useState("All");
+  const [admissionFilter, setAdmissionFilter] = useState("All");
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(5);
   const [institutionName, setInstitutionName] = useState("");
@@ -58,16 +61,26 @@ export default function StudentManagementPage({ institutionId, username }) {
     return subs && subs.length ? subs.join(", ") : "-";
   };
 
+  const admissionYearOf = (s) => String(s.admissionYear || "").slice(0, 4);
+  const admissionYears = useMemo(
+    () => [...new Set(students.map(admissionYearOf).filter(Boolean))].sort((a, b) => b.localeCompare(a)),
+    [students],
+  );
+  const filtersActive = courseFilter !== "All" || yearFilter !== "All" || admissionFilter !== "All";
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return students.filter((s) => {
+      if (courseFilter !== "All" && String(s.courseId) !== courseFilter) return false;
+      if (yearFilter !== "All" && String(s.yearId) !== yearFilter) return false;
+      if (admissionFilter !== "All" && admissionYearOf(s) !== admissionFilter) return false;
       const matchSearch = !q ||
         [s.registerNo, s.name, s.fatherName, s.mobile, s.status]
           .filter(Boolean).join(" ").toLowerCase().includes(q);
       const matchStatus = statusFilter === "All" || s.status === statusFilter;
       return matchSearch && matchStatus;
     });
-  }, [students, search, statusFilter]);
+  }, [students, search, statusFilter, courseFilter, yearFilter, admissionFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / rowsPerPage));
   const currentPage = Math.min(page, totalPages);
@@ -94,10 +107,10 @@ export default function StudentManagementPage({ institutionId, username }) {
       doc.text("Registered Students", 14, 16);
       doc.autoTable({
         startY: 22,
-        head: [["S.No", "Reg No", "Student", "Course", "Status"]],
+        head: [["S.No", "Reg No", "Student", "Course", "Year", "Admission Year", "Status"]],
         body: filtered.map((s, i) => [
           i + 1, s.registerNo ?? "", s.name ?? "",
-          nameFor(courses, s.courseId), s.status ?? "",
+          nameFor(courses, s.courseId), nameFor(years, s.yearId), admissionYearOf(s), s.status ?? "",
         ]),
         styles: { fontSize: 9 },
         headStyles: { fillColor: [15, 118, 110] },
@@ -149,6 +162,33 @@ export default function StudentManagementPage({ institutionId, username }) {
             <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search" />
           </label>
           <div className="table-toolbar-controls">
+            <label className="select-box small" title="Course">
+              <select value={courseFilter} onChange={(e) => { setCourseFilter(e.target.value); setPage(1); }}>
+                <option value="All">All Courses</option>
+                {courses.map((c) => <option key={c.id} value={String(c.id)}>{String(c.name).toUpperCase()}</option>)}
+              </select>
+            </label>
+            <label className="select-box small" title="Year">
+              <select value={yearFilter} onChange={(e) => { setYearFilter(e.target.value); setPage(1); }}>
+                <option value="All">All Years</option>
+                {years.map((y) => <option key={y.id} value={String(y.id)}>{y.name}</option>)}
+              </select>
+            </label>
+            <label className="select-box small" title="Year of Admission">
+              <select value={admissionFilter} onChange={(e) => { setAdmissionFilter(e.target.value); setPage(1); }}>
+                <option value="All">All Admission Years</option>
+                {admissionYears.map((y) => <option key={y} value={y}>{y}</option>)}
+              </select>
+            </label>
+            {filtersActive && (
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => { setCourseFilter("All"); setYearFilter("All"); setAdmissionFilter("All"); setPage(1); }}
+              >
+                Clear
+              </button>
+            )}
             <label className="select-box small">
               <Filter size={24} />
               <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}>
@@ -166,8 +206,8 @@ export default function StudentManagementPage({ institutionId, username }) {
               disabled={filtered.length === 0}
               getData={() => ({
                 title: "Registered Students",
-                headers: ["Sl.No", "Reg No", "Student Name", "Course", "Status"],
-                rows: filtered.map((s, i) => [i + 1, s.registerNo, s.name, nameFor(courses, s.courseId), s.status]),
+                headers: ["Sl.No", "Reg No", "Student Name", "Course", "Year", "Admission Year", "Status"],
+                rows: filtered.map((s, i) => [i + 1, s.registerNo, s.name, nameFor(courses, s.courseId), nameFor(years, s.yearId), admissionYearOf(s), s.status]),
               })}
             />
           </div>
@@ -178,14 +218,16 @@ export default function StudentManagementPage({ institutionId, username }) {
             <thead>
               <tr>
                 <th>SL.NO</th><th>REG NO</th><th>STUDENT NAME</th>
-                <th>COURSE</th><th>STATUS</th><th>ACTIONS</th>
+                <th>COURSE</th><th>YEAR</th><th>ADMISSION YEAR</th><th>STATUS</th><th>ACTIONS</th>
               </tr>
             </thead>
             <tbody>
               {pageRows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="empty-state">
-                    <div className="table-empty"><span>No students registered yet</span></div>
+                  <td colSpan={8} className="empty-state">
+                    <div className="table-empty">
+                      <span>{students.length > 0 ? "No students match the selected filters" : "No students registered yet"}</span>
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -195,6 +237,8 @@ export default function StudentManagementPage({ institutionId, username }) {
                     <td data-label="Reg No">{student.registerNo}</td>
                     <td data-label="Student Name">{student.name}</td>
                     <td data-label="Course">{nameFor(courses, student.courseId).toUpperCase()}</td>
+                    <td data-label="Year">{nameFor(years, student.yearId)}</td>
+                    <td data-label="Admission Year">{admissionYearOf(student) || "-"}</td>
                     <td data-label="Status"><StatusBadge status={student.status} /></td>
                     <td data-label="Actions">
                       <div className="action-group">

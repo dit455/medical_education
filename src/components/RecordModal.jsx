@@ -7,7 +7,7 @@ import { sendInstitutionOtp } from "../api.js";
 // Generic field-driven form modal used for add/edit/view of any entity row.
 // `fields` is an array of [key, label, options?] tuples; an `options` array
 // renders a <select>, otherwise a plain text <input>.
-export default function RecordModal({ mode, row, fields, title, onClose, onSave, emailOtp = false, cleanNames = false }) {
+export default function RecordModal({ mode, row, fields, title, onClose, onSave, emailOtp = false, cleanNames = false, requiredKeys = [] }) {
   const [otpSent, setOtpSent] = useState(false);
   const [otpSending, setOtpSending] = useState(false);
   // In add/edit mode, date-like fields ("examDate", "studentDob", plain
@@ -148,7 +148,7 @@ export default function RecordModal({ mode, row, fields, title, onClose, onSave,
                 : null;
               return (
                 <label key={key}>
-                  <span>{label}</span>
+                  <span>{label}{requiredKeys.includes(key) && " *"}</span>
                   {normalizedOptions ? (
                     <select
                       aria-label={label}
@@ -170,7 +170,7 @@ export default function RecordModal({ mode, row, fields, title, onClose, onSave,
                       aria-label={label}
                       data-field={key}
                       name={key}
-                      placeholder={key === "email" ? "name@gmail.com" : undefined}
+                      placeholder={key === "email" ? "name@gmail.com" : isDateField(key) ? "DD/MM/YYYY" : undefined}
                       value={formValues[key] || ""}
                       onChange={(e) =>
                         setField(

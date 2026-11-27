@@ -238,18 +238,30 @@ def apply_create_internal_marks(cursor, payload, actor="system"):
     payload = {**payload, "examDate": _normalize_exam_date(payload.get("examDate"))}
     _find_or_create_exam_schedule(cursor, payload, actor)
 
+    # Link the student's scored marks to the subject's max / pass marks setup.
+    cursor.execute(
+        """
+        SELECT exam_marks_id FROM tbl_exam_marks_master
+        WHERE course_id = %s AND subject_id = %s AND exam_type_id = %s
+        LIMIT 1
+        """,
+        (payload.get("courseId"), payload.get("subjectId"), INTERNAL_ASSESSMENT_EXAM_TYPE_ID),
+    )
+    setup = cursor.fetchone()
+    exam_marks_id = setup[0] if setup else None
+
     cursor.execute(
         """
         INSERT INTO tbl_student_marks
             (student_id, subject_id, exam_type_id, exam_cat_id, marks_obtain,
-             total_marks, exam_date, created_by, created_date, status_)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW(), 'Active')
+             total_marks, exam_date, created_by, created_date, status_, exam_marks_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW(), 'Active', %s)
         """,
         (
             payload.get("studentId"), payload.get("subjectId"),
             INTERNAL_ASSESSMENT_EXAM_TYPE_ID, payload.get("examCatId"),
             payload.get("scoredMarks"), payload.get("totalMarks"),
-            payload.get("examDate"), actor,
+            payload.get("examDate"), actor, exam_marks_id,
         ),
     )
     mark_id = cursor.lastrowid
@@ -526,6 +538,22 @@ def delete_student(student_id):
     finally:
         conn.close()
 
+def _student_file_name(cursor, student_id, suffix, ext, folder, table, column):
+    """<STUDENT_NAME>_<suffix>.<ext>. If another student with the same name already
+    owns that file name, the student id is added so files never overwrite each other."""
+    cursor.execute("SELECT student_name FROM tbl_student_det WHERE student_id = %s", (student_id,))
+    row = cursor.fetchone()
+    base = secure_filename((row[0] if row else "") or "") or f"student_{student_id}"
+    fname = f"{base}_{suffix}{ext}"
+    cursor.execute(
+        f"SELECT 1 FROM {table} WHERE {column} = %s AND student_id <> %s LIMIT 1",
+        (f"{folder}/{fname}", student_id),
+    )
+    if cursor.fetchone():
+        fname = f"{base}_{student_id}_{suffix}{ext}"
+    return fname
+
+
 @student_reg_bp.route("/api/students/<int:student_id>/photo", methods=["POST"])
 def upload_student_photo(student_id):
     if "photo" not in request.files:
@@ -545,19 +573,29 @@ def upload_student_photo(student_id):
         return jsonify({"error": f"Photo must not exceed {MAX_PHOTO_KB} KB"}), 400
 
     os.makedirs(UPLOAD_ROOT, exist_ok=True)
-    fname = f"student_{student_id}_{uuid.uuid4().hex[:8]}{ext}"
-    file.save(os.path.join(UPLOAD_ROOT, secure_filename(fname)))
-
-    rel_path = f"student_photos/{fname}"
     conn = get_connection()
     try:
         cursor = conn.cursor()
+        fname = _student_file_name(cursor, student_id, "photo", ext,
+                                   "student_photos", "tbl_student_det", "student_photo")
+        rel_path = f"student_photos/{fname}"
+
+        cursor.execute("SELECT student_photo FROM tbl_student_det WHERE student_id = %s", (student_id,))
+        old = cursor.fetchone()
+
+        file.save(os.path.join(UPLOAD_ROOT, fname))
         cursor.execute(
             "UPDATE tbl_student_det SET student_photo = %s WHERE student_id = %s",
             (rel_path, student_id),
         )
         conn.commit()
         cursor.close()
+
+        # remove the previous photo file if it had a different name
+        if old and old[0] and old[0] != rel_path:
+            old_file = os.path.join(os.path.dirname(UPLOAD_ROOT), old[0])
+            if os.path.isfile(old_file):
+                os.remove(old_file)
     finally:
         conn.close()
     return jsonify({"ok": True, "photo": rel_path})
@@ -583,14 +621,16 @@ def upload_student_document(student_id):
        return jsonify({"error": f"File must not exceed {MAX_DOC_KB} KB"}), 400
 
     os.makedirs(DOC_ROOT, exist_ok=True)
-    fname = f"student_{student_id}_{doc_type}_{uuid.uuid4().hex[:8]}{ext}"
-    file.save(os.path.join(DOC_ROOT, secure_filename(fname)))
-    rel_path = f"student_docs/{fname}"
+    suffix = {"tc12": "12th_TC", "marksheet12": "marksheet"}[doc_type]
 
     conn = get_connection()
     try:
         cursor = conn.cursor()
         cursor.execute(DOC_TABLE_SQL)
+        fname = _student_file_name(cursor, student_id, suffix, ext,
+                                   "student_docs", "tbl_student_documents", "file_path")
+        rel_path = f"student_docs/{fname}"
+        file.save(os.path.join(DOC_ROOT, fname))
         cursor.execute(
             "INSERT INTO tbl_student_documents (student_id, doc_type, file_path) "
             "VALUES (%s, %s, %s) "

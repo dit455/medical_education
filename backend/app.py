@@ -27,6 +27,7 @@ from routes.students import students_bp
 from routes.subjects import subjects_bp
 from routes.student_reg import student_reg_bp
 from routes.feedback import feedback_bp
+from routes.external_marks import external_marks_bp
 
 
 app = Flask(__name__)
@@ -50,6 +51,7 @@ app.register_blueprint(attendance_bp)
 app.register_blueprint(approvals_bp)
 app.register_blueprint(auth_bp)
 app.register_blueprint(feedback_bp)
+app.register_blueprint(external_marks_bp)
 
 ensure_super_admin()
 

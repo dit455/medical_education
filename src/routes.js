@@ -250,6 +250,15 @@ export const ROUTES = [
     workflow: true,
   },
   {
+    key: "external-marks",
+    label: "External Marks Management",
+    icon: BadgeCheck,
+    roles: BOARD_ROLES,
+    group: "Examination",
+    type: "external-marks",
+    title: "External Marks Management",
+  },
+  {
     key: "reports",
     label: "MIS Reports",
     icon: FileText,

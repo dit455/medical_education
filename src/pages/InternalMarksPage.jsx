@@ -188,12 +188,35 @@ export default function InternalMarksPage({ institutionId, username }) {
     });
   }, [lockedForSubject]);
 
-  // Students of this course admitted in the typed year.
+  // Students of this course, narrowed by the chosen Year and the typed Year of Admission.
   const yearStudents = useMemo(() => {
     const yr = String(schedule.admissionYear).trim();
     const yearOf = (s) => String(s.admissionYear || "").slice(0, 4);
-    return /^\d{4}$/.test(yr) ? courseStudents.filter((s) => yearOf(s) === yr) : courseStudents;
-  }, [courseStudents, schedule.admissionYear]);
+    return courseStudents.filter(
+      (s) =>
+        (!schedule.yearId || String(s.yearId) === String(schedule.yearId)) &&
+        (!/^\d{4}$/.test(yr) || yearOf(s) === yr),
+    );
+  }, [courseStudents, schedule.admissionYear, schedule.yearId]);
+
+  // Subjects offered in the chosen Year + Semester (from the Course-Subject mapping).
+  const yearName = years.find((y) => String(y.id) === String(schedule.yearId))?.name;
+  const semName = sems.find((x) => String(x.id) === String(schedule.semId))?.name;
+  const visibleSubjects = useMemo(
+    () => subjects.filter((s) => (!yearName || s.year === yearName) && (!semName || s.semester === semName)),
+    [subjects, yearName, semName],
+  );
+
+  // a saved subject that is not in the chosen Year / Semester is cleared
+  useEffect(() => {
+    if (
+      schedule.subjectId && subjects.length > 0 &&
+      !visibleSubjects.some((s) => String(s.id) === String(schedule.subjectId))
+    ) {
+      setScheduleField("subjectId", "");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleSubjects]);
 
   // Every student stays in the table; a submitted one is shown locked (Submit disabled).
   const shownStudents = yearStudents;
@@ -339,7 +362,7 @@ export default function InternalMarksPage({ institutionId, username }) {
                 onChange={(e) => setScheduleField("subjectId", e.target.value)}
               >
                 <option value="">{schedule.courseId ? "Select subject" : "Select a course first"}</option>
-                {subjects.map((s) => (<option key={s.id} value={s.id}>{s.subject}</option>))}
+                {visibleSubjects.map((s) => (<option key={s.id} value={s.id}>{s.subject}</option>))}
               </select>
               {fieldError("subjectId")}
             </label>
@@ -425,7 +448,7 @@ export default function InternalMarksPage({ institutionId, username }) {
                             <span>
                               {yearStudents.length > 0
                                 ? "No students to show."
-                                : "No students found for this course and year of admission."}
+                                : "No students found for this course, year and year of admission."}
                             </span>
                           </div>
                         </td>
