@@ -42,6 +42,14 @@ export function getExamSems() {
   return request("/exam-sems");
 }
 
+export function getCourseCategories() {
+  return request("/course-categories");
+}
+
+export function getSubjectCategories() {
+  return request("/subject-categories");
+}
+
 export function getListCourses(includeInactive) {
   return request(`/courses${includeInactive ? "?include_inactive=1" : ""}`);
 }
@@ -164,14 +172,26 @@ export function setMasterSubjectStatus(id, status, actor) {
   });
 }
 
+export function updateMasterSubject(id, payload) {
+  return request(`/subject-master/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+}
+
+export function deleteMasterSubject(id) {
+  return request(`/subject-master/${id}`, { method: "DELETE" });
+}
+
+export function deleteMasterCourse(id) {
+  return request(`/course-master/${id}`, { method: "DELETE" });
+}
+
 export function deleteSubject(courseSubjectId) {
   return request(`/subjects/${courseSubjectId}`, { method: "DELETE" });
 }
 
-export function login(username, password) {
+export function login(username, password, captchaToken, captchaAnswer) {
   return request("/login", {
     method: "POST",
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, captchaToken, captchaAnswer }),
   });
 }
 
@@ -305,6 +325,23 @@ export function checkStudentDuplicate({ email, mobile, excludeId } = {}) {
   return request(`/students/check-duplicate?${q.toString()}`);
 }
 
+export function getStudentDocuments(studentId) {
+  return request(`/students/${studentId}/documents`);
+}
+
+export function uploadStudentDocument(studentId, docType, file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("docType", docType);
+  return fetch(`${BASE_URL}/students/${studentId}/documents`, {
+    method: "POST",
+    body: fd,
+  }).then((r) => {
+    if (!r.ok) return r.json().then((e) => { throw new Error(e.error || "Upload failed"); });
+    return r.json();
+  });
+}
+
 export function uploadStudentPhoto(studentId, file) {
   const fd = new FormData();
   fd.append("photo", file);
@@ -382,4 +419,24 @@ export function updateAttendance(attendanceId, payload) {
 
 export function deleteAttendance(attendanceId) {
   return request(`/attendance/${attendanceId}`, { method: "DELETE" });
+}
+
+export function getCaptcha() { return request("/captcha"); }
+export function submitFeedback(payload) {
+  return request("/feedback", { method: "POST", body: JSON.stringify(payload) });
+}
+export function getFeedback() { return request("/feedback"); }
+export function setFeedbackStatus(id, status, actor) {
+  return request(`/feedback/${id}/status`, { method: "PUT", body: JSON.stringify({ status, actor }) });
+}
+
+export function lookupPincode(pin) {
+  return request(`/pincode/${pin}`);
+}
+
+export function getExternalMarks({ subjectId, examTypeId = 2 }) {
+  return request(`/external-marks?subjectId=${subjectId}&examTypeId=${examTypeId}`);
+}
+export function saveExternalMarks(payload) {
+  return request("/external-marks", { method: "POST", body: JSON.stringify(payload) });
 }
