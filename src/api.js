@@ -2,7 +2,11 @@
 // Subjects hierarchy on the BOME/BOEN board dashboard. Everything else in the
 // app keeps reading from the mock SEED_DATA - only these endpoints are real.
 
-const BASE_URL = "/api";
+// Use whatever host the frontend itself was loaded from (localhost, a LAN IP,
+// etc.) instead of hardcoding "localhost" - otherwise a browser on another
+// machine would try to reach its OWN localhost:5000, not this one.
+//const BASE_URL = `http://${window.location.hostname}:5001/api`;
+const BASE_URL = import.meta.env.DEV ? `http://${window.location.hostname}:5001/api` : "/api";
 
 async function request(path, options) {
   const res = await fetch(`${BASE_URL}${path}`, {
@@ -44,6 +48,14 @@ export function getYears() {
 
 export function getExamSems() {
   return request("/exam-sems");
+}
+
+export function getCourseCategories() {
+  return request("/course-categories");
+}
+
+export function getSubjectCategories() {
+  return request("/subject-categories");
 }
 
 export function getListCourses(includeInactive) {
@@ -172,6 +184,7 @@ export function setMasterSubjectStatus(id, status, actor) {
   });
 }
 
+<<<<<<< HEAD
 export function updateMasterSubject(subjectId, payload) {
   return request(`/subject-master/${subjectId}`, {
     method: "PUT",
@@ -181,6 +194,18 @@ export function updateMasterSubject(subjectId, payload) {
 
 export function deleteMasterSubject(subjectId) {
   return request(`/subject-master/${subjectId}`, { method: "DELETE" });
+=======
+export function updateMasterSubject(id, payload) {
+  return request(`/subject-master/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+}
+
+export function deleteMasterSubject(id) {
+  return request(`/subject-master/${id}`, { method: "DELETE" });
+}
+
+export function deleteMasterCourse(id) {
+  return request(`/course-master/${id}`, { method: "DELETE" });
+>>>>>>> e8b1546731aea3e95eef4b49f68a6fdc32372c18
 }
 
 export function deleteSubject(courseSubjectId) {
@@ -324,6 +349,23 @@ export function checkStudentDuplicate({ email, mobile, excludeId } = {}) {
   return request(`/students/check-duplicate?${q.toString()}`);
 }
 
+export function getStudentDocuments(studentId) {
+  return request(`/students/${studentId}/documents`);
+}
+
+export function uploadStudentDocument(studentId, docType, file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("docType", docType);
+  return fetch(`${BASE_URL}/students/${studentId}/documents`, {
+    method: "POST",
+    body: fd,
+  }).then((r) => {
+    if (!r.ok) return r.json().then((e) => { throw new Error(e.error || "Upload failed"); });
+    return r.json();
+  });
+}
+
 export function uploadStudentPhoto(studentId, file) {
   const fd = new FormData();
   fd.append("photo", file);
@@ -449,10 +491,16 @@ export function deleteAttendance(attendanceId) {
   return request(`/attendance/${attendanceId}`, { method: "DELETE" });
 }
 
-// --------------------------------------------------------------------------
-// Image CAPTCHA
-// --------------------------------------------------------------------------
+export function getCaptcha() { return request("/captcha"); }
+export function submitFeedback(payload) {
+  return request("/feedback", { method: "POST", body: JSON.stringify(payload) });
+}
+export function getFeedback() { return request("/feedback"); }
+export function setFeedbackStatus(id, status, actor) {
+  return request(`/feedback/${id}/status`, { method: "PUT", body: JSON.stringify({ status, actor }) });
+}
 
+<<<<<<< HEAD
 export function getCaptcha() {
   return request("/captcha");
 }
@@ -462,4 +510,15 @@ export function submitFeedback(payload) {
     method: "POST",
     body: JSON.stringify(payload),
   });
+=======
+export function lookupPincode(pin) {
+  return request(`/pincode/${pin}`);
+}
+
+export function getExternalMarks({ subjectId, examTypeId = 2 }) {
+  return request(`/external-marks?subjectId=${subjectId}&examTypeId=${examTypeId}`);
+}
+export function saveExternalMarks(payload) {
+  return request("/external-marks", { method: "POST", body: JSON.stringify(payload) });
+>>>>>>> e8b1546731aea3e95eef4b49f68a6fdc32372c18
 }
