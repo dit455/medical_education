@@ -213,7 +213,11 @@ export default function CourseSubjectMapping({ role, username }) {
   }
 
   async function deleteRow(row) {
-    await api.deleteSubject(row.id);
+    try {
+      await api.deleteSubject(row.id);
+    } catch (err) {
+      alert(err.message || "Could not delete this subject mapping.");
+    }
     loadMapped(courseId);
   }
 
@@ -387,6 +391,10 @@ export default function CourseSubjectMapping({ role, username }) {
           emptyHint={courseId ? "No subjects mapped" : "Select a course to view its mapped subjects"}
           onSelect={(row) => setEditRow(row)}
           onToggle={toggleRow}
+          onDelete={deleteRow}
+          showDeleteColumn
+          deleteTitle="Delete this subject mapping?"
+          deleteMessage="The subject will be removed from this course. The subject itself stays in the Subject Master."
           statusFilterOptions={["Active", "Inactive"]}
           wide
           hideHeaderAdd

@@ -141,9 +141,9 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
 
   async function handleDelete(row) {
     try {
-      if (tab === "institutions") await api.deleteInstitution(row.id);
-      else if (tab === "courses") await api.deleteMasterCourse(row.id);
-      else await api.deleteMasterSubject(row.id);
+      if (tab === "institutions") await api.deleteInstitution(row.id, username);
+      else if (tab === "courses") await api.deleteMasterCourse(row.id, username);
+      else await api.deleteMasterSubject(row.id, username);
       setData((s) => ({ ...s, [tab]: s[tab].filter((r) => r.id !== row.id) }));
       setDeleting(null);
     } catch (err) {
@@ -437,11 +437,7 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
       {deleting && (
         <ConfirmDialog
           title={`Delete this ${tab === "institutions" ? "institution" : tab === "courses" ? "course" : "subject"}?`}
-          message={
-            tab === "institutions"
-              ? "This also removes the institution's students, marks and login accounts. This action cannot be undone."
-              : "This action cannot be undone. It is blocked if the record is still in use."
-          }
+          message="It will be removed from the list and from every dropdown. The data is kept in the database."
           onConfirm={() => handleDelete(deleting)}
           onCancel={() => setDeleting(null)}
         />
@@ -484,4 +480,4 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
       )}
     </section>
   );
-}
+}   

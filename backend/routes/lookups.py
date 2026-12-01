@@ -115,6 +115,8 @@ def get_courses():
         """
         if not include_inactive:
             query += " WHERE c.status_ = 1"
+        else:
+            query += " WHERE COALESCE(c.status_, 1) <> 2"
         cursor.execute(query)
         rows = cursor.fetchall()
         cursor.close()
@@ -143,6 +145,8 @@ def get_all_subjects():
         """
         if not include_inactive:
             query += " WHERE s.status_ = 1"
+        else:
+            query += " WHERE COALESCE(s.status_, 1) <> 2"
         cursor.execute(query)
         rows = cursor.fetchall()
         cursor.close()

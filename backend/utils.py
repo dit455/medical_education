@@ -1,7 +1,14 @@
 """Small helpers shared across the route modules."""
 
 
+# status_ values: 1 = Active, 0 = Inactive, 2 = Deleted (soft delete - the row
+# stays in the database but is hidden from every list and dropdown).
+DELETED = 2
+
+
 def status_to_label(status_):
+    if status_ == DELETED:
+        return "Deleted"
     return "Active" if status_ else "Inactive"
 
 

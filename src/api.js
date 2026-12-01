@@ -5,7 +5,6 @@
 // Use whatever host the frontend itself was loaded from (localhost, a LAN IP,
 // etc.) instead of hardcoding "localhost" - otherwise a browser on another
 // machine would try to reach its OWN localhost:5000, not this one.
-//const BASE_URL = `http://${window.location.hostname}:5001/api`;
 const BASE_URL = import.meta.env.DEV ? `http://${window.location.hostname}:5001/api` : "/api";
 
 async function request(path, options) {
@@ -95,8 +94,8 @@ export function updateInstitution(id, payload) {
   });
 }
 
-export function deleteInstitution(id) {
-  return request(`/institutions/${id}`, { method: "DELETE" });
+export function deleteInstitution(id, actor) {
+  return request(`/institutions/${id}`, { method: "DELETE", body: JSON.stringify({ actor }) });
 }
 
 export function getCourses(institutionId) {
@@ -176,12 +175,12 @@ export function updateMasterSubject(id, payload) {
   return request(`/subject-master/${id}`, { method: "PUT", body: JSON.stringify(payload) });
 }
 
-export function deleteMasterSubject(id) {
-  return request(`/subject-master/${id}`, { method: "DELETE" });
+export function deleteMasterSubject(id, actor) {
+  return request(`/subject-master/${id}`, { method: "DELETE", body: JSON.stringify({ actor }) });
 }
 
-export function deleteMasterCourse(id) {
-  return request(`/course-master/${id}`, { method: "DELETE" });
+export function deleteMasterCourse(id, actor) {
+  return request(`/course-master/${id}`, { method: "DELETE", body: JSON.stringify({ actor }) });
 }
 
 export function deleteSubject(courseSubjectId) {

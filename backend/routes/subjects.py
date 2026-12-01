@@ -111,7 +111,7 @@ SUBJECT_SELECT_SQL = """
     SELECT m.course_subject_id, s.subject_desc, y.year_desc, e.sem_desc,
            m.priority_id, m.status_
     FROM tbl_course_subject_map m
-    JOIN tbl_subject_master s ON s.subject_id = m.subject_id
+    JOIN tbl_subject_master s ON s.subject_id = m.subject_id AND COALESCE(s.status_, 1) <> 2
     JOIN tbl_year_master y ON y.year_id = m.year_id
     JOIN tbl_exam_sem_master e ON e.sem_id = m.sem_id
 """
@@ -147,15 +147,21 @@ def apply_create_subject(cursor, course_id, subject, year_id, sem_id, priority=N
     # Reuse the existing subject master row if one with this name already
     # exists (case-insensitive) instead of inserting a duplicate.
     cursor.execute(
-        "SELECT subject_id FROM tbl_subject_master WHERE LOWER(subject_desc) = LOWER(%s)",
+        """
+        SELECT subject_id FROM tbl_subject_master
+        WHERE LOWER(subject_desc) = LOWER(%s)
+        ORDER BY (COALESCE(status_, 1) = 2), subject_id
+        LIMIT 1
+        """,
         (subject,),
     )
     existing = cursor.fetchone()
 
     if existing:
         subject_id = existing[0]
+        # status_ = 2 means soft-deleted: adding it again brings it back as Active.
         cursor.execute(
-            f"UPDATE tbl_subject_master SET {column} = 1 WHERE subject_id = %s",
+            f"UPDATE tbl_subject_master SET {column} = 1, status_ = IF(status_ = 2, 1, status_) WHERE subject_id = %s",
             (subject_id,),
         )
     else:
@@ -175,25 +181,37 @@ def apply_create_subject(cursor, course_id, subject, year_id, sem_id, priority=N
     # Otherwise fall back to matching course/subject/year/sem.
     if course_subject_id is not None:
         cursor.execute(
-            "SELECT course_subject_id FROM tbl_course_subject_map WHERE course_subject_id = %s",
+            "SELECT course_subject_id, status_ FROM tbl_course_subject_map WHERE course_subject_id = %s",
             (course_subject_id,),
         )
     else:
         cursor.execute(
             """
-            SELECT course_subject_id FROM tbl_course_subject_map
+            SELECT course_subject_id, status_ FROM tbl_course_subject_map
             WHERE course_id = %s AND subject_id = %s AND year_id = %s AND sem_id = %s
             """,
             (course_id, subject_id, year_id, sem_id),
         )
     existing_map = cursor.fetchone()
 
-    if existing_map and course_subject_id is None:
+    # A soft-deleted mapping (status_ = 2) doesn't count as "already added".
+    if existing_map and course_subject_id is None and existing_map[1] != 2:
         raise ValueError("This subject is already added for the selected course, year and semester.")
 
     if existing_map:
         map_id = existing_map[0]
-        if priority is not None:
+        if existing_map[1] == 2 and course_subject_id is None:
+            # soft-deleted mapping being added again -> bring it back
+            cursor.execute(
+                """
+                UPDATE tbl_course_subject_map
+                SET status_ = %s, priority_id = COALESCE(%s, priority_id),
+                    updated_by = %s, updated_date = NOW()
+                WHERE course_subject_id = %s
+                """,
+                (status_, priority, actor, map_id),
+            )
+        elif priority is not None:
             cursor.execute(
                 """
                 UPDATE tbl_course_subject_map
@@ -303,7 +321,7 @@ def apply_create_master_subject(cursor, subject, status_label="Active", actor="s
     status_ = label_to_status(status_label)
 
     cursor.execute(
-        "SELECT subject_id FROM tbl_subject_master WHERE LOWER(TRIM(subject_desc)) = LOWER(TRIM(%s))",
+        "SELECT subject_id FROM tbl_subject_master WHERE LOWER(TRIM(subject_desc)) = LOWER(TRIM(%s)) AND COALESCE(status_, 1) <> 2",
         (subject,),
     )
     if cursor.fetchone() is not None:
@@ -371,12 +389,17 @@ def apply_update_subject(cursor, course_subject_id, subject, year_id, sem_id,
     return _subject_row_to_dict(cursor.fetchone())
 
 
-def apply_delete_subject(cursor, course_subject_id):
-    # Only removes this course's mapping to the subject - the subject master
-    # row stays untouched since other courses may still be mapped to it.
+def apply_delete_subject(cursor, course_subject_id, actor="system"):
+    # Soft delete: this course's mapping to the subject is only marked Deleted
+    # (status_ = 2) and hidden. The row, the subject master row and its marks
+    # all stay in the database.
     cursor.execute(
-        "DELETE FROM tbl_course_subject_map WHERE course_subject_id = %s",
-        (course_subject_id,),
+        """
+        UPDATE tbl_course_subject_map
+        SET status_ = 2, updated_by = %s, updated_date = NOW()
+        WHERE course_subject_id = %s
+        """,
+        (actor, course_subject_id),
     )
 
 
@@ -386,7 +409,7 @@ def get_subjects_for_course(course_id):
     try:
         cursor = conn.cursor()
         cursor.execute(
-            SUBJECT_SELECT_SQL + " WHERE m.course_id = %s", (course_id,)
+            SUBJECT_SELECT_SQL + " WHERE m.course_id = %s AND COALESCE(m.status_, 1) <> 2", (course_id,)
         )
         rows = cursor.fetchall()
         result = [_subject_row_to_dict(r, cursor) for r in rows]
@@ -502,7 +525,7 @@ def update_master_subject(subject_id):
             cursor.close()
             return jsonify({"error": "Invalid subject category."}), 400
         cursor.execute(
-            "SELECT 1 FROM tbl_subject_master WHERE LOWER(TRIM(subject_desc)) = LOWER(TRIM(%s)) AND subject_id <> %s",
+            "SELECT 1 FROM tbl_subject_master WHERE LOWER(TRIM(subject_desc)) = LOWER(TRIM(%s)) AND subject_id <> %s AND COALESCE(status_, 1) <> 2",
             (name, subject_id),
         )
         if cursor.fetchone():
@@ -526,20 +549,18 @@ def update_master_subject(subject_id):
 
 @subjects_bp.route("/api/subject-master/<int:subject_id>", methods=["DELETE"])
 def delete_master_subject(subject_id):
-    """Delete a subject from the master only when nothing uses it."""
+    """Soft delete: the subject stays in the database (mappings and marks keep
+    working); it is only marked Deleted (status_ = 2) and hidden from the
+    Subject Master, the course-subject lists and every dropdown."""
+    body = request.get_json(silent=True) or {}
+    actor = actor_from_body(body)
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        for table, what in (
-            ("tbl_course_subject_map", "a course"),
-            ("tbl_student_marks", "student marks"),
-            ("tbl_exam_schedule", "an exam schedule"),
-        ):
-            cursor.execute(f"SELECT 1 FROM {table} WHERE subject_id = %s LIMIT 1", (subject_id,))
-            if cursor.fetchone():
-                cursor.close()
-                return jsonify({"error": f"This subject is used in {what}. Remove that first, or set it Inactive."}), 409
-        cursor.execute("DELETE FROM tbl_subject_master WHERE subject_id = %s", (subject_id,))
+        cursor.execute(
+            "UPDATE tbl_subject_master SET status_ = 2, updated_by = %s, updated_date = NOW() WHERE subject_id = %s",
+            (actor, subject_id),
+        )
         conn.commit()
         cursor.close()
         return jsonify({"ok": True})
@@ -561,7 +582,7 @@ def update_master_subject_status(subject_id):
         )
         # Cascade to every course mapping so Academic Mapping shows the same status.
         cursor.execute(
-            "UPDATE tbl_course_subject_map SET status_ = %s, updated_by = %s, updated_date = NOW() WHERE subject_id = %s",
+            "UPDATE tbl_course_subject_map SET status_ = %s, updated_by = %s, updated_date = NOW() WHERE subject_id = %s AND COALESCE(status_, 1) <> 2",
             (status_, actor, subject_id),
         )
         conn.commit()
@@ -580,5 +601,8 @@ def delete_subject(course_subject_id):
         conn.commit()
         cursor.close()
         return jsonify({"ok": True})
+    except Exception as exc:
+        conn.rollback()
+        return jsonify({"error": f"Could not remove this subject mapping: {exc}"}), 400
     finally:
         conn.close()

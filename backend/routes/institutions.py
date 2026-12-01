@@ -143,12 +143,12 @@ def get_institutions():
         cursor = conn.cursor()
         if board:
             column = board_column(board)
-            cursor.execute(INSTITUTION_SELECT_SQL + f" WHERE i.{column} > 0")
+            cursor.execute(INSTITUTION_SELECT_SQL + f" WHERE i.{column} > 0 AND COALESCE(i.status_, 1) <> 2")
         else:
             # No board filter - every institution on either board, for admin
             # screens (e.g. picking an institution when creating an
             # Institution-login account) that aren't board-scoped.
-            cursor.execute(INSTITUTION_SELECT_SQL + " WHERE i.bome_status > 0 OR i.boen_status > 0")
+            cursor.execute(INSTITUTION_SELECT_SQL + " WHERE (i.bome_status > 0 OR i.boen_status > 0) AND COALESCE(i.status_, 1) <> 2")
         rows = cursor.fetchall()
         cursor.close()
         return jsonify([_institution_row_to_dict(r) for r in rows])
@@ -216,6 +216,7 @@ def create_institution():
             SELECT inst_id FROM tbl_inst_master
             WHERE UPPER(TRIM(inst_name)) = UPPER(TRIM(%s))
               AND region_id = %s
+              AND COALESCE(status_, 1) <> 2
             LIMIT 1
             """,
             (name or "", region_id),
@@ -382,57 +383,20 @@ def update_institution_status(institution_id):
 
 @institutions_bp.route("/api/institutions/<int:institution_id>", methods=["DELETE"])
 def delete_institution(institution_id):
+    """Soft delete: the institution (and its students, marks, mappings and
+    logins) stay in the database; it is only marked Deleted (status_ = 2) and
+    hidden from every list and dropdown."""
+    body = request.get_json(silent=True) or {}
+    actor = actor_from_body(body)
     conn = get_connection()
     try:
         cursor = conn.cursor()
-
-        # Collect this institution's students so their dependent rows can be
-        # removed first (foreign keys block deleting the institution otherwise).
         cursor.execute(
-            "SELECT student_id FROM tbl_student_enrol WHERE inst_id = %s", (institution_id,)
-        )
-        student_ids = [r[0] for r in cursor.fetchall()]
-
-        if student_ids:
-            fmt = ",".join(["%s"] * len(student_ids))
-            # Marks / internal marks tied to these students (ignore if tables absent).
-            for tbl in ("tbl_attendance", "tbl_student_marks", "tbl_student_master"):
-                try:
-                    cursor.execute(
-                        f"DELETE FROM {tbl} WHERE student_id IN ({fmt})", tuple(student_ids)
-                    )
-                except Exception:
-                    pass
-            cursor.execute(
-                f"DELETE FROM tbl_student_enrol WHERE student_id IN ({fmt})", tuple(student_ids)
-            )
-            cursor.execute(
-                f"DELETE FROM tbl_student_det WHERE student_id IN ({fmt})", tuple(student_ids)
-            )
-
-        # Any remaining enrolment rows for this institution.
-        cursor.execute(
-            "DELETE FROM tbl_student_enrol WHERE inst_id = %s", (institution_id,)
-        )
-        # tbl_student_master references inst_id directly.
-        cursor.execute(
-            "DELETE FROM tbl_student_master WHERE inst_id = %s", (institution_id,)
-        )
-        # Auto-provisioned login account(s).
-        cursor.execute(
-            "DELETE FROM users WHERE inst_id = %s", (institution_id,)
-        )
-        cursor.execute(
-            "DELETE FROM tbl_inst_course_map WHERE inst_id = %s", (institution_id,)
-        )
-        cursor.execute(
-            "DELETE FROM tbl_inst_master WHERE inst_id = %s", (institution_id,)
+            "UPDATE tbl_inst_master SET status_ = 2, updated_by = %s, updated_date = NOW() WHERE inst_id = %s",
+            (actor, institution_id),
         )
         conn.commit()
         cursor.close()
         return jsonify({"ok": True})
-    except Exception as exc:
-        conn.rollback()
-        return jsonify({"error": f"Could not delete this institution: {exc}"}), 400
     finally:
         conn.close()

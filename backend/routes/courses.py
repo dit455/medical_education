@@ -46,6 +46,7 @@ def apply_create_course(cursor, institution_id, name, status_label="Active", act
             JOIN tbl_course_master c ON c.course_id = m.course_id
             WHERE m.inst_id = %s
               AND m.status_ = 1
+              AND COALESCE(c.status_, 1) <> 2
               AND LOWER(TRIM(c.course_desc)) = LOWER(TRIM(%s))
             LIMIT 1
             """,
@@ -57,15 +58,21 @@ def apply_create_course(cursor, institution_id, name, status_label="Active", act
     # Reuse the existing master row if one with this name already exists
     # (case-insensitive) instead of inserting a duplicate master course.
     cursor.execute(
-        "SELECT course_id FROM tbl_course_master WHERE LOWER(TRIM(course_desc)) = LOWER(TRIM(%s))",
+        """
+        SELECT course_id FROM tbl_course_master
+        WHERE LOWER(TRIM(course_desc)) = LOWER(TRIM(%s))
+        ORDER BY (COALESCE(status_, 1) = 2), course_id
+        LIMIT 1
+        """,
         (name,),
     )
     existing = cursor.fetchone()
 
     if existing:
         course_id = existing[0]
+        # status_ = 2 means soft-deleted: adding it again brings it back as Active.
         cursor.execute(
-            f"UPDATE tbl_course_master SET {column} = 1 WHERE course_id = %s",
+            f"UPDATE tbl_course_master SET {column} = 1, status_ = IF(status_ = 2, 1, status_) WHERE course_id = %s",
             (course_id,),
         )
     else:
@@ -84,10 +91,21 @@ def apply_create_course(cursor, institution_id, name, status_label="Active", act
     # Likewise, don't create a second mapping row if this course is already
     # mapped to the institution.
     cursor.execute(
-        "SELECT inst_course_id FROM tbl_inst_course_map WHERE inst_id = %s AND course_id = %s",
+        "SELECT inst_course_id, status_ FROM tbl_inst_course_map WHERE inst_id = %s AND course_id = %s",
         (institution_id, course_id),
     )
-    if cursor.fetchone() is None:
+    existing_map = cursor.fetchone()
+    if existing_map is not None and existing_map[1] == 2:
+        # soft-deleted mapping being added again -> bring it back as Active
+        cursor.execute(
+            """
+            UPDATE tbl_inst_course_map
+            SET status_ = 1, duration = %s, updated_by = %s, updated_date = NOW()
+            WHERE inst_course_id = %s
+            """,
+            (duration, actor, existing_map[0]),
+        )
+    elif existing_map is None:
         cursor.execute(
             "SELECT COALESCE(MAX(inst_course_id), 0) + 1 FROM tbl_inst_course_map"
         )
@@ -140,7 +158,7 @@ def apply_create_master_course(cursor, name, status_label="Active", actor="syste
     status_ = label_to_status(status_label)
 
     cursor.execute(
-        "SELECT course_id FROM tbl_course_master WHERE LOWER(TRIM(course_desc)) = LOWER(TRIM(%s))",
+        "SELECT course_id FROM tbl_course_master WHERE LOWER(TRIM(course_desc)) = LOWER(TRIM(%s)) AND COALESCE(status_, 1) <> 2",
         (name,),
     )
     if cursor.fetchone() is not None:
@@ -173,7 +191,7 @@ def apply_update_course(cursor, course_id, name, status_label="Active", actor="s
     if extra:
         if "name" in extra or name:
             cursor.execute(
-                "SELECT 1 FROM tbl_course_master WHERE LOWER(TRIM(course_desc)) = LOWER(TRIM(%s)) AND course_id <> %s",
+                "SELECT 1 FROM tbl_course_master WHERE LOWER(TRIM(course_desc)) = LOWER(TRIM(%s)) AND course_id <> %s AND COALESCE(status_, 1) <> 2",
                 (name, course_id),
             )
             if cursor.fetchone():
@@ -215,13 +233,17 @@ def apply_update_course(cursor, course_id, name, status_label="Active", actor="s
     return _course_row_to_dict(cursor.fetchone())
 
 
-def apply_delete_course(cursor, institution_id, course_id):
-    # Only removes this institution's mapping to the course - the course
-    # master row (and its subjects) stays untouched since other institutions
-    # may still be mapped to the same course.
+def apply_delete_course(cursor, institution_id, course_id, actor="system"):
+    # Soft delete: this institution's mapping to the course is only marked
+    # Deleted (status_ = 2) and hidden. The row, the course master row and its
+    # subjects all stay in the database.
     cursor.execute(
-        "DELETE FROM tbl_inst_course_map WHERE inst_id = %s AND course_id = %s",
-        (institution_id, course_id),
+        """
+        UPDATE tbl_inst_course_map
+        SET status_ = 2, updated_by = %s, updated_date = NOW()
+        WHERE inst_id = %s AND course_id = %s
+        """,
+        (actor, institution_id, course_id),
     )
 
 
@@ -234,8 +256,8 @@ def get_courses_for_institution(institution_id):
             """
             SELECT c.course_id, c.course_desc, c.status_, m.duration
             FROM tbl_inst_course_map m
-            JOIN tbl_course_master c ON c.course_id = m.course_id
-            WHERE m.inst_id = %s
+            JOIN tbl_course_master c ON c.course_id = m.course_id AND COALESCE(c.status_, 1) <> 2
+            WHERE m.inst_id = %s AND COALESCE(m.status_, 1) <> 2
             """,
             (institution_id,),
         )
@@ -355,26 +377,23 @@ def update_course(course_id):
 
 @courses_bp.route("/api/course-master/<int:course_id>", methods=["DELETE"])
 def delete_master_course(course_id):
-    """Delete a course from the master only when nothing uses it."""
+    """Soft delete: the course stays in the database (mappings, students and
+    marks keep working); it is only marked Deleted (status_ = 2) and hidden
+    from the Course Master and every dropdown."""
+    body = request.get_json(silent=True) or {}
+    actor = actor_from_body(body)
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        for table, what in (
-            ("tbl_inst_course_map", "an institution"),
-            ("tbl_course_subject_map", "subjects"),
-            ("tbl_student_enrol", "students"),
-        ):
-            cursor.execute(f"SELECT 1 FROM {table} WHERE course_id = %s LIMIT 1", (course_id,))
-            if cursor.fetchone():
-                cursor.close()
-                return jsonify({"error": f"This course is mapped to {what}. Remove that first, or set it Inactive."}), 409
-        cursor.execute("DELETE FROM tbl_course_master WHERE course_id = %s", (course_id,))
+        cursor.execute(
+            "UPDATE tbl_course_master SET status_ = 2, updated_by = %s, updated_date = NOW() WHERE course_id = %s",
+            (actor, course_id),
+        )
         conn.commit()
         cursor.close()
         return jsonify({"ok": True})
     finally:
         conn.close()
-
 
 
 @courses_bp.route("/api/courses/<int:course_id>/status", methods=["PUT"])
@@ -405,5 +424,8 @@ def delete_course(institution_id, course_id):
         conn.commit()
         cursor.close()
         return jsonify({"ok": True})
+    except Exception as exc:
+        conn.rollback()
+        return jsonify({"error": f"Could not remove this course mapping: {exc}"}), 400
     finally:
         conn.close()

@@ -35,6 +35,9 @@ export default function DataTable({
   onView,
   onSave,
   onDelete,
+  showDeleteColumn = false,
+  deleteTitle = "Delete this record?",
+  deleteMessage = "This action cannot be undone.",
   onToggle,
   onWorkflow,
   role,
@@ -368,13 +371,14 @@ export default function DataTable({
               {columns.map((column) => (
                 <th key={column}>{FIELD_LABELS[column] || humanizeKey(column)}</th>
               ))}
+              {showDeleteColumn && onDelete && <th>Actions</th>}
               {/* <th>Actions</th> */}
             </tr>
           </thead>
           <tbody>
             {pageRows.length === 0 ? (
               <tr>
-                <td colSpan={columns.length + 2} className="empty-state">
+                <td colSpan={columns.length + 2 + (showDeleteColumn && onDelete ? 1 : 0)} className="empty-state">
                   <div className="table-empty">
                     <span>{disabled && disabledHint ? disabledHint : emptyHint}</span>
                       {/* {!disabled && emptyActionLabel && (
@@ -417,6 +421,18 @@ export default function DataTable({
                       )}
                     </td>
                   ))}
+                  {showDeleteColumn && onDelete && (
+                    <td data-label="Actions" onClick={(e) => e.stopPropagation()}>
+                      <div className="action-group">
+                        <IconButton
+                          label="Delete"
+                          onClick={() => setDeleteCandidate(row)}
+                          icon={Trash2}
+                          tone="danger"
+                        />
+                      </div>
+                    </td>
+                  )}
                    {/* <td data-label="Actions" onClick={(e) => e.stopPropagation()}>
                     <div className="action-group">
                       {fields.length > 0 && (
@@ -503,8 +519,8 @@ export default function DataTable({
       )}
       {deleteCandidate && (
         <ConfirmDialog
-          title="Delete this record?"
-          message="This action cannot be undone."
+          title={deleteTitle}
+          message={deleteMessage}
           onConfirm={handleConfirmDelete}
           onCancel={() => setDeleteCandidate(null)}
         />

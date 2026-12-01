@@ -107,6 +107,15 @@ export default function InstitutionCourseMapping({ role, username }) {
     loadMapped(instId);
   }
 
+  async function deleteRow(row) {
+    try {
+      await api.deleteCourse(Number(instId), row.id);
+    } catch (err) {
+      alert(err.message || "Could not delete this course mapping.");
+    }
+    loadMapped(instId);
+  }
+
   return (
     <>
       <section className="data-table-card" style={{ overflow: "visible", marginBottom: 16 }}>
@@ -204,6 +213,10 @@ export default function InstitutionCourseMapping({ role, username }) {
           disabledHint="Select an institution to view its mapped courses"
           emptyHint={instId ? "No courses mapped" : "Select an institution to view its mapped courses"}
           onToggle={toggleRow}
+          onDelete={deleteRow}
+          showDeleteColumn
+          deleteTitle="Delete this course mapping?"
+          deleteMessage="The course will be removed from this institution. The course itself stays in the Course Master."
           statusFilterOptions={["Active", "Inactive"]}
           hideHeaderAdd
         />
