@@ -30,6 +30,14 @@ export function getCategories() {
   return request("/categories");
 }
 
+export function getCourseCategories() {
+  return request("/course-categories");
+}
+
+export function getSubjectCategories() {
+  return request("/subject-categories");
+}
+
 export function getYears() {
   return request("/years");
 }
@@ -109,6 +117,10 @@ export function createMasterCourse(payload) {
   });
 }
 
+export function deleteMasterCourse(courseId) {
+  return request(`/course-master/${courseId}`, { method: "DELETE" });
+}
+
 export function updateCourse(courseId, payload) {
   return request(`/courses/${courseId}`, {
     method: "PUT",
@@ -158,6 +170,17 @@ export function setMasterSubjectStatus(id, status, actor) {
     method: "PUT",
     body: JSON.stringify({ status, actor }),
   });
+}
+
+export function updateMasterSubject(subjectId, payload) {
+  return request(`/subject-master/${subjectId}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteMasterSubject(subjectId) {
+  return request(`/subject-master/${subjectId}`, { method: "DELETE" });
 }
 
 export function deleteSubject(courseSubjectId) {
@@ -313,6 +336,36 @@ export function uploadStudentPhoto(studentId, file) {
   });
 }
 
+export function uploadStudentDocument(studentId, docType, file) {
+  const formData = new FormData();
+  formData.append("docType", docType);
+  formData.append("file", file);
+  return fetch(`${BASE_URL}/students/${studentId}/documents`, {
+    method: "POST",
+    body: formData,
+  }).then(async (res) => {
+    if (!res.ok) {
+      let message = `Request failed: ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body?.error) message = body.error;
+      } catch {
+        // Keep the HTTP status message when the server does not return JSON.
+      }
+      throw new Error(message);
+    }
+    return res.json();
+  });
+}
+
+export function getStudentDocuments(studentId) {
+  return request(`/students/${studentId}/documents`);
+}
+
+export function lookupPincode(pin) {
+  return request(`/pincode/${encodeURIComponent(pin)}`);
+}
+
 export function updateStudentDirect(studentId, payload) {
   return request(`/students/${studentId}`, {
     method: "PUT",
@@ -334,6 +387,22 @@ export function getExamCategories() {
 
 export function getExamSessions() {
   return request("/exam-sessions");
+}
+
+export function getExternalMarks({ subjectId, examTypeId, examDate } = {}) {
+  const params = new URLSearchParams();
+  if (subjectId != null) params.set("subjectId", subjectId);
+  if (examTypeId != null) params.set("examTypeId", examTypeId);
+  if (examDate) params.set("examDate", examDate);
+  const query = params.toString() ? `?${params.toString()}` : "";
+  return request(`/external-marks${query}`);
+}
+
+export function saveExternalMarks(payload) {
+  return request("/external-marks", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export function getStudentMarks(studentId) {
@@ -386,4 +455,11 @@ export function deleteAttendance(attendanceId) {
 
 export function getCaptcha() {
   return request("/captcha");
+}
+
+export function submitFeedback(payload) {
+  return request("/feedback", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
