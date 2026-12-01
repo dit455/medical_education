@@ -520,7 +520,7 @@ CREATE TABLE tbl_course_category_master (
 INSERT INTO tbl_course_category_master
   (course_category_id, course_category_desc, created_by, created_date, status_) VALUES
   (1, 'Diploma', 'system', NOW(), 1),
-  (2, 'Nursing', 'system', NOW(), 1);
+  (2, 'Certificate', 'system', NOW(), 1);
 
 
 CREATE TABLE tbl_subject_category_master (
