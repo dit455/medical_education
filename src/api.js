@@ -2,11 +2,7 @@
 // Subjects hierarchy on the BOME/BOEN board dashboard. Everything else in the
 // app keeps reading from the mock SEED_DATA - only these endpoints are real.
 
-// Use whatever host the frontend itself was loaded from (localhost, a LAN IP,
-// etc.) instead of hardcoding "localhost" - otherwise a browser on another
-// machine would try to reach its OWN localhost:5000, not this one.
-//const BASE_URL = `http://${window.location.hostname}:5001/api`;
-const BASE_URL = import.meta.env.DEV ? `http://${window.location.hostname}:5001/api` : "/api";
+const BASE_URL = "/api";
 
 async function request(path, options) {
   const res = await fetch(`${BASE_URL}${path}`, {
@@ -32,14 +28,6 @@ export function getRegions() {
 
 export function getCategories() {
   return request("/categories");
-}
-
-export function getCourseCategories() {
-  return request("/course-categories");
-}
-
-export function getSubjectCategories() {
-  return request("/subject-categories");
 }
 
 export function getYears() {
@@ -103,8 +91,8 @@ export function updateInstitution(id, payload) {
   });
 }
 
-export function deleteInstitution(id) {
-  return request(`/institutions/${id}`, { method: "DELETE" });
+export function deleteInstitution(id, actor) {
+  return request(`/institutions/${id}`, { method: "DELETE", body: JSON.stringify({ actor }) });
 }
 
 export function getCourses(institutionId) {
@@ -127,10 +115,6 @@ export function createMasterCourse(payload) {
     method: "POST",
     body: JSON.stringify(payload),
   });
-}
-
-export function deleteMasterCourse(courseId) {
-  return request(`/course-master/${courseId}`, { method: "DELETE" });
 }
 
 export function updateCourse(courseId, payload) {
@@ -184,28 +168,16 @@ export function setMasterSubjectStatus(id, status, actor) {
   });
 }
 
-<<<<<<< HEAD
-export function updateMasterSubject(subjectId, payload) {
-  return request(`/subject-master/${subjectId}`, {
-    method: "PUT",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function deleteMasterSubject(subjectId) {
-  return request(`/subject-master/${subjectId}`, { method: "DELETE" });
-=======
 export function updateMasterSubject(id, payload) {
   return request(`/subject-master/${id}`, { method: "PUT", body: JSON.stringify(payload) });
 }
 
-export function deleteMasterSubject(id) {
-  return request(`/subject-master/${id}`, { method: "DELETE" });
+export function deleteMasterSubject(id, actor) {
+  return request(`/subject-master/${id}`, { method: "DELETE", body: JSON.stringify({ actor }) });
 }
 
-export function deleteMasterCourse(id) {
-  return request(`/course-master/${id}`, { method: "DELETE" });
->>>>>>> e8b1546731aea3e95eef4b49f68a6fdc32372c18
+export function deleteMasterCourse(id, actor) {
+  return request(`/course-master/${id}`, { method: "DELETE", body: JSON.stringify({ actor }) });
 }
 
 export function deleteSubject(courseSubjectId) {
@@ -378,36 +350,6 @@ export function uploadStudentPhoto(studentId, file) {
   });
 }
 
-export function uploadStudentDocument(studentId, docType, file) {
-  const formData = new FormData();
-  formData.append("docType", docType);
-  formData.append("file", file);
-  return fetch(`${BASE_URL}/students/${studentId}/documents`, {
-    method: "POST",
-    body: formData,
-  }).then(async (res) => {
-    if (!res.ok) {
-      let message = `Request failed: ${res.status}`;
-      try {
-        const body = await res.json();
-        if (body?.error) message = body.error;
-      } catch {
-        // Keep the HTTP status message when the server does not return JSON.
-      }
-      throw new Error(message);
-    }
-    return res.json();
-  });
-}
-
-export function getStudentDocuments(studentId) {
-  return request(`/students/${studentId}/documents`);
-}
-
-export function lookupPincode(pin) {
-  return request(`/pincode/${encodeURIComponent(pin)}`);
-}
-
 export function updateStudentDirect(studentId, payload) {
   return request(`/students/${studentId}`, {
     method: "PUT",
@@ -429,22 +371,6 @@ export function getExamCategories() {
 
 export function getExamSessions() {
   return request("/exam-sessions");
-}
-
-export function getExternalMarks({ subjectId, examTypeId, examDate } = {}) {
-  const params = new URLSearchParams();
-  if (subjectId != null) params.set("subjectId", subjectId);
-  if (examTypeId != null) params.set("examTypeId", examTypeId);
-  if (examDate) params.set("examDate", examDate);
-  const query = params.toString() ? `?${params.toString()}` : "";
-  return request(`/external-marks${query}`);
-}
-
-export function saveExternalMarks(payload) {
-  return request("/external-marks", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
 }
 
 export function getStudentMarks(studentId) {
@@ -500,17 +426,6 @@ export function setFeedbackStatus(id, status, actor) {
   return request(`/feedback/${id}/status`, { method: "PUT", body: JSON.stringify({ status, actor }) });
 }
 
-<<<<<<< HEAD
-export function getCaptcha() {
-  return request("/captcha");
-}
-
-export function submitFeedback(payload) {
-  return request("/feedback", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-=======
 export function lookupPincode(pin) {
   return request(`/pincode/${pin}`);
 }
@@ -520,5 +435,4 @@ export function getExternalMarks({ subjectId, examTypeId = 2 }) {
 }
 export function saveExternalMarks(payload) {
   return request("/external-marks", { method: "POST", body: JSON.stringify(payload) });
->>>>>>> e8b1546731aea3e95eef4b49f68a6fdc32372c18
 }
