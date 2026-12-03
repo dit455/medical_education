@@ -211,14 +211,33 @@ def apply_create_subject(cursor, course_id, subject, year_id, sem_id, priority=N
                 """,
                 (status_, priority, actor, map_id),
             )
-        elif priority is not None:
+        elif course_subject_id is not None:
+            # Editing an existing mapping row: Year / Semester can be changed too.
+            cursor.execute(
+                """
+                SELECT course_subject_id, status_ FROM tbl_course_subject_map
+                WHERE course_id = %s AND subject_id = %s AND year_id = %s AND sem_id = %s
+                  AND course_subject_id <> %s
+                """,
+                (course_id, subject_id, year_id, sem_id, map_id),
+            )
+            clash = cursor.fetchone()
+            if clash:
+                if clash[1] == 2:
+                    raise ValueError(
+                        "This subject was deleted earlier for the selected year and semester. "
+                        "Add it again from 'Add Subject' to restore it."
+                    )
+                raise ValueError("This subject already exists for the selected year and semester.")
             cursor.execute(
                 """
                 UPDATE tbl_course_subject_map
-                SET priority_id = %s
+                SET year_id = COALESCE(%s, year_id), sem_id = COALESCE(%s, sem_id),
+                    priority_id = COALESCE(%s, priority_id),
+                    updated_by = %s, updated_date = NOW()
                 WHERE course_subject_id = %s
                 """,
-                (priority, map_id),
+                (year_id, sem_id, priority, actor, map_id),
             )
     else:
         cursor.execute(

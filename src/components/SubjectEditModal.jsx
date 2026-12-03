@@ -105,7 +105,28 @@ export default function SubjectEditModal({
     return null;
   }
 
+  // Typed semester -> a real semester from the master list.
+  // Accepts "First Semester", "first", or just the number (1, 2, 3 ...).
+  function resolveSemester(text) {
+    const v = String(text || "").trim().toLowerCase();
+    if (!v) return null;
+    const words = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
+    return (
+      semOptions.find((s) => {
+        const name = String(s.name || "").toLowerCase();
+        if (name === v) return true;
+        const i = words.findIndex((w) => name.startsWith(w));
+        return i >= 0 && (v === words[i] || v === String(i + 1));
+      }) || null
+    );
+  }
+
   function handleSave() {
+    const sem = resolveSemester(semester);
+    if (!sem) {
+      setAlertMsg(`Semester "${semester}" was not found. Available: ${semOptions.map((s) => s.name).join(", ")}.`);
+      return;
+    }
     const error = validateMarks();
     if (error) {
       setAlertMsg(error);
@@ -121,7 +142,7 @@ export default function SubjectEditModal({
     onSave({
       subjectName,
       year,
-      semester,
+      semester: sem.name,
       priority: Number(priority) || 1,
       divisions,
       effectiveDate,
@@ -174,7 +195,12 @@ export default function SubjectEditModal({
             </div>
             <div className="view-row">
               <span className="view-label">Semester</span>
-              <input className="cell-input" value={semester} readOnly style={READONLY_STYLE} />
+              <input
+                className="cell-input"
+                value={semester}
+                placeholder="e.g. First Semester or 1"
+                onChange={(e) => setSemester(e.target.value)}
+              />
             </div>
             <div className="view-row">
               <span className="view-label">Priority</span>
@@ -214,7 +240,7 @@ export default function SubjectEditModal({
 
       {alertMsg && (
         <AlertDialog
-          title="Invalid marks"
+          title="Please check"
           message={alertMsg}
           onClose={() => setAlertMsg("")}
         />

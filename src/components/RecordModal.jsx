@@ -177,7 +177,7 @@ export default function RecordModal({ mode, row, fields, title, onClose, onSave,
                           key,
                           key === "name" || key === "subject" || key === "abbreviation"
                               ? (cleanNames
-                                ? e.target.value.toUpperCase().replace(/[^A-Z0-9 ]/g, "").replace(/^\s+/, "").replace(/\s{2,}/g, " ")
+                              ? e.target.value.toUpperCase().replace(/^\s+/, "").replace(/\s{2,}/g, " ")
                                 : e.target.value.toUpperCase())
                             : e.target.value
                         )
