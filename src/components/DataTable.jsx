@@ -36,6 +36,7 @@ export default function DataTable({
   onSave,
   onDelete,
   showDeleteColumn = false,
+  hideSemesterFilter = false,
   deleteTitle = "Delete this record?",
   deleteMessage = "This action cannot be undone.",
   onToggle,
@@ -289,7 +290,7 @@ export default function DataTable({
               </select>
             </label>
           )}
-          {semesterOptions.length > 0 && (
+          {!hideSemesterFilter && semesterOptions.length > 0 && (
             <label className="select-box small">
               <select
                 value={semesterFilter}

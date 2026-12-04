@@ -392,6 +392,7 @@ export default function CourseSubjectMapping({ role, username }) {
           onSelect={(row) => setEditRow(row)}
           onToggle={toggleRow}
           onDelete={deleteRow}
+          hideSemesterFilter
           showDeleteColumn
           deleteTitle="Delete this subject mapping?"
           deleteMessage="The subject will be removed from this course. The subject itself stays in the Subject Master."
