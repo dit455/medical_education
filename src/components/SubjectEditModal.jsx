@@ -89,18 +89,15 @@ export default function SubjectEditModal({
       if (pass !== null && (Number.isNaN(pass) || pass < 0)) {
         return `${d.label}: Pass marks must be 0 or more.`;
       }
-      // If this assessment has anything typed in it, Max must be greater than Pass.
-      if ((max !== null || pass !== null) && (max ?? 0) <= (pass ?? 0)) {
-        return `${d.label}: Max marks must be greater than Pass marks.`;
+      // Pass can be equal to Max (e.g. 100 / 100) but never greater than Max.
+      if ((max !== null || pass !== null) && (pass ?? 0) > (max ?? 0)) {
+        return `${d.label}: Pass marks cannot be greater than Max marks.`;
       }
       sumMax += max ?? 0;
       sumPass += pass ?? 0;
     }
     if (sumMax === 0 && sumPass === 0) {
       return "Enter Internal and/or External Max and Pass marks.";
-    }
-    if (sumMax === sumPass) {
-      return "Total Max marks cannot be equal to Total Pass marks.";
     }
     return null;
   }

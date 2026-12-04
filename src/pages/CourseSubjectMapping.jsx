@@ -118,16 +118,15 @@ export default function CourseSubjectMapping({ role, username }) {
       return "Marks must be 0 or more.";
     }
     const filled = (a, b) => String(m[a] ?? "").trim() !== "" || String(m[b] ?? "").trim() !== "";
-    if (filled("iaMax", "iaPass") && num(m.iaMax) <= num(m.iaPass)) {
-      return "Internal: Max marks must be greater than Pass marks.";
+    if (filled("iaMax", "iaPass") && num(m.iaPass) > num(m.iaMax)) {
+      return "Internal: Pass marks cannot be greater than Max marks.";
     }
-    if (filled("eaMax", "eaPass") && num(m.eaMax) <= num(m.eaPass)) {
-      return "External: Max marks must be greater than Pass marks.";
+    if (filled("eaMax", "eaPass") && num(m.eaPass) > num(m.eaMax)) {
+      return "External: Pass marks cannot be greater than Max marks.";
     }
     const totalMax = num(m.iaMax) + num(m.eaMax);
     const totalPass = num(m.iaPass) + num(m.eaPass);
     if (totalMax === 0 && totalPass === 0) return "Enter Internal and/or External Max and Pass marks.";
-    if (totalMax === totalPass) return "Total Max marks cannot be equal to Total Pass marks.";
     return "";
   }
 
