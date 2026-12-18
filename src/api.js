@@ -46,8 +46,12 @@ export function getSubjectCategories() {
   return request("/subject-categories");
 }
 
-export function getListCourses(includeInactive) {
-  return request(`/courses${includeInactive ? "?include_inactive=1" : ""}`);
+export function getListCourses(includeInactive, includeDeleted = false) {
+  const params = new URLSearchParams();
+  if (includeInactive) params.set("include_inactive", "1");
+  if (includeDeleted) params.set("include_deleted", "1");
+  const query = params.toString();
+  return request(`/courses${query ? `?${query}` : ""}`);
 }
 
 export function getListSubjects(includeInactive) {

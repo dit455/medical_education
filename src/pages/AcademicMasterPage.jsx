@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Search, ChevronLeft, ChevronRight, Plus, FileText, ToggleLeft, ToggleRight, Trash2 } from "lucide-react";
+import { Search, ChevronLeft, ChevronRight, Plus, FileText, ToggleLeft, ToggleRight, Trash2, RotateCcw } from "lucide-react";
 import * as api from "../api.js";
 import ExportMenu from "../components/ExportMenu.jsx";
 import Breadcrumb from "../components/Breadcrumb.jsx";
@@ -34,14 +34,18 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
   const [deleting, setDeleting] = useState(null); // row waiting for delete confirmation
   const [courseCategories, setCourseCategories] = useState([]);
   const [subjectCategories, setSubjectCategories] = useState([]);
+  const [coursesLoadError, setCoursesLoadError] = useState("");
 
-  // Load all three master lists once. include_inactive=true so this admin
-  // screen shows every record, Inactive ones included, with their real
-  // status — unlike the Active-only lookups used for dropdown pickers
-  // elsewhere in the app.
+  // The Course Master also includes soft-deleted courses so admins can restore
+  // them; dropdown pickers elsewhere continue to use Active-only lookups.
   const byName = (a, b) => (a.name || "").localeCompare(b.name || "");
   function loadCourses() {
-    api.getListCourses(true).then((d) => setData((s) => ({ ...s, courses: [...d].sort(byName) }))).catch(() => {});
+    api.getListCourses(true, true)
+      .then((d) => {
+        setData((s) => ({ ...s, courses: [...d].sort(byName) }));
+        setCoursesLoadError("");
+      })
+      .catch((err) => setCoursesLoadError(err.message || "Could not load courses."));
   }
   function loadSubjects() {
     api.getListSubjects(true).then((d) => setData((s) => ({ ...s, subjects: [...d].sort(byName) }))).catch(() => {});
@@ -144,7 +148,11 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
       if (tab === "institutions") await api.deleteInstitution(row.id, username);
       else if (tab === "courses") await api.deleteMasterCourse(row.id, username);
       else await api.deleteMasterSubject(row.id, username);
-      setData((s) => ({ ...s, [tab]: s[tab].filter((r) => r.id !== row.id) }));
+      if (tab === "courses") {
+        loadCourses();
+      } else {
+        setData((s) => ({ ...s, [tab]: s[tab].filter((r) => r.id !== row.id) }));
+      }
       setDeleting(null);
     } catch (err) {
       setDeleting(null);
@@ -379,18 +387,20 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
                     </td>
                     <td>
                       <div className="action-group">
-                        <button type="button" className="icon-btn" title="View / Edit" onClick={() => setEditing(r)}>
+                        <button type="button" className="icon-btn" title={r.status === "Deleted" ? "Restore this course first" : "View / Edit"} disabled={tab === "courses" && r.status === "Deleted"} onClick={() => setEditing(r)}>
                           <FileText size={24} />
                         </button>
                         <button
                           type="button"
                           className="icon-btn"
-                          title={(r.status || "Active") === "Active" ? "Set Inactive" : "Set Active"}
+                          title={tab === "courses" && r.status === "Deleted" ? "Restore course" : (r.status || "Active") === "Active" ? "Set Inactive" : "Set Active"}
                           onClick={() => handleToggleStatus(r)}
                         >
-                          {(r.status || "Active") === "Active" ? <ToggleRight size={24} /> : <ToggleLeft size={24} />}
+                          {tab === "courses" && r.status === "Deleted"
+                            ? <RotateCcw size={24} />
+                            : (r.status || "Active") === "Active" ? <ToggleRight size={24} /> : <ToggleLeft size={24} />}
                         </button>
-                        <button type="button" className="icon-btn danger" title="Delete" onClick={() => setDeleting(r)}>
+                        <button type="button" className="icon-btn danger" title="Delete" disabled={tab === "courses" && r.status === "Deleted"} onClick={() => setDeleting(r)}>
                           <Trash2 size={24} />
                         </button>
                       </div>
@@ -421,6 +431,11 @@ export default function AcademicMasterPage({ initialTab, tabCommand, onNavigate,
           </div>
         </div>
       </section>
+      {tab === "courses" && coursesLoadError && (
+        <p role="alert" className="error-message">
+          Could not load Course Master: {coursesLoadError}
+        </p>
+      )}
       {editing && editConfig && (
         <RecordModal
           key={`${tab}-${editing.id}`}
