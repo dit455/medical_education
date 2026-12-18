@@ -25,6 +25,8 @@ export default function StudentVerificationPage({ username, role, onNavigate }) 
   const [statusFilter, setStatusFilter] = useState("All");
   const [institutionFilter, setInstitutionFilter] = useState("All");
   const [page, setPage] = useState(1);
+  const [yearFilter, setYearFilter] = useState("All");
+  const [admissionFilter, setAdmissionFilter] = useState("All");
   const [rowsPerPage, setRowsPerPage] = useState(5);
 
   function refresh() {
@@ -52,9 +54,14 @@ export default function StudentVerificationPage({ username, role, onNavigate }) 
       const matchStatus = statusFilter === "All" || s.status === statusFilter;
       const matchInstitution =
         institutionFilter === "All" || String(s.institutionId) === String(institutionFilter);
-      return matchSearch && matchStatus && matchInstitution;
+      const matchYear = yearFilter === "All" || String(s.yearId) === yearFilter;
+      const matchAdmission = admissionFilter === "All" || String(s.admissionYear || "").slice(0, 4) === admissionFilter;
+      return matchSearch && matchStatus && matchInstitution && matchYear && matchAdmission;
     });
-  }, [students, search, statusFilter, institutionFilter]);
+  }, [students, search, statusFilter, institutionFilter, yearFilter, admissionFilter]);
+  const admissionYears = [...new Set(students
+    .filter((s) => String(s.institutionId) === String(institutionFilter) && s.admissionYear)
+    .map((s) => String(s.admissionYear).slice(0, 4)))].sort();
 
 
   useEffect(() => { setInstitutionFilter("All"); setPage(1); }, [role]);
@@ -196,11 +203,25 @@ export default function StudentVerificationPage({ username, role, onNavigate }) 
             </label>
             <label className="select-box small">
               <Filter size={24} />
-                <select value={institutionFilter} onChange={(e) => { setInstitutionFilter(e.target.value); setStatusFilter("All"); setSearch(""); setPage(1); }}>
+                <select value={institutionFilter} onChange={(e) => { setInstitutionFilter(e.target.value); setStatusFilter("All"); setSearch(""); setYearFilter("All"); setAdmissionFilter("All"); setPage(1); }}>
                 <option value="All">All Institutions</option>
                 {institutions.map((i) => (
                   <option key={i.id} value={String(i.id)}>{(i.name || "").toUpperCase()}</option>
                 ))}
+              </select>
+            </label>
+            <label className="select-box small">
+              <Filter size={24} />
+              <select value={yearFilter} disabled={noInst} onChange={(e) => { setYearFilter(e.target.value); setPage(1); }}>
+                <option value="All">All Years of Study</option>
+                {years.map((y) => <option key={y.id} value={String(y.id)}>{y.name}</option>)}
+              </select>
+            </label>
+            <label className="select-box small">
+              <Filter size={24} />
+              <select value={admissionFilter} disabled={noInst} onChange={(e) => { setAdmissionFilter(e.target.value); setPage(1); }}>
+                <option value="All">All Admission Years</option>
+                {admissionYears.map((y) => <option key={y}>{y}</option>)}
               </select>
             </label>
             <label className="select-box small rows-select">

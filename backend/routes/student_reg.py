@@ -250,6 +250,12 @@ def apply_create_internal_marks(cursor, payload, actor="system"):
     setup = cursor.fetchone()
     exam_marks_id = setup[0] if setup else None
 
+    # replace the blank row created by Excel upload (one row per student + subject + exam)
+    cursor.execute(
+        "DELETE FROM tbl_student_marks WHERE student_id = %s AND subject_id = %s AND exam_type_id = %s AND exam_date = %s",
+        (payload.get("studentId"), payload.get("subjectId"), INTERNAL_ASSESSMENT_EXAM_TYPE_ID, payload.get("examDate")),
+    )
+
     cursor.execute(
         """
         INSERT INTO tbl_student_marks

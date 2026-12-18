@@ -54,6 +54,7 @@ export default function Dashboard({
   if (BOARD_ROLES.includes(role)) {
     return (
       <BoardDashboard
+        routes={routes}
         role={role}
         username={username}
         data={data}
@@ -111,7 +112,7 @@ export default function Dashboard({
   );
 }
 
-function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, dashboardViewCommand, onDashboardViewChange, onNavigateBack, onOpenAcademicMaster }) {
+function BoardDashboard({ routes, role, username, data, setActiveRoute, dashboardView, dashboardViewCommand, onDashboardViewChange, onNavigateBack, onOpenAcademicMaster }) {
   const [view, setView] = useState(
     () => sessionStorage.getItem("ems_dash_view") || dashboardView || "overview"
   );
@@ -1193,6 +1194,23 @@ function BoardDashboard({ role, username, data, setActiveRoute, dashboardView, d
                 <span className="overview-module-icon"><Building2 size={24} /></span>
                 <span>Institution-Course Mapping</span>
               </button>
+            </div>
+          </div>
+
+          <div className="overview-group">
+            <p className="eyebrow">Examination</p>
+            <div className="overview-module-grid">
+              {routes
+                .filter((route) => route.group === "Examination" && !route.hidden && (!route.roles || route.roles.includes(role)))
+                .map((route) => {
+                  const Icon = route.icon;
+                  return (
+                    <button key={route.key} className="overview-module-tile" style={{ "--fc": "#12A37F", "--fb": "#e8f7f1" }} onClick={() => setActiveRoute(route.key)}>
+                      <span className="overview-module-icon"><Icon size={24} /></span>
+                      <span>{route.label}</span>
+                    </button>
+                  );
+                })}
             </div>
           </div>
 

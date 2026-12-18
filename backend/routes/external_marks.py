@@ -10,6 +10,8 @@ holds the course-subject mapping id the UI works with, exam_type_id = 2
 subject's External division (tbl_subject_marks), never trusted from the client.
 """
 
+from datetime import date
+
 from flask import Blueprint, jsonify, request
 
 from db import get_connection
@@ -41,7 +43,8 @@ def get_external_marks():
     exam_type_id = request.args.get("examTypeId", default=EXTERNAL_ASSESSMENT_EXAM_TYPE_ID, type=int)
     if exam_type_id not in (1, 2):
         return jsonify([])
-    if not subject_id:
+    exam_date = _normalize_exam_date(request.args.get("examDate"))
+    if not subject_id or not exam_date:
         return jsonify([])
 
     conn = get_connection()
@@ -51,9 +54,9 @@ def get_external_marks():
             """
             SELECT student_marks_id, student_id, marks_obtain, total_marks
             FROM tbl_student_marks
-            WHERE subject_id = %s AND exam_type_id = %s
+            WHERE subject_id = %s AND exam_type_id = %s AND exam_date = %s
             """,
-            (subject_id, exam_type_id),
+            (subject_id, exam_type_id, exam_date),
         )
         rows = cursor.fetchall()
         cursor.close()
@@ -163,3 +166,475 @@ def create_external_marks():
     finally:
         if conn:
             conn.close()
+
+
+def _upsert(cursor, student_id, body, exam_type_id, marks, max_marks, exam_date, actor):
+    cursor.execute(
+        "SELECT student_marks_id, marks_obtain, total_marks FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s AND exam_type_id=%s AND exam_date=%s LIMIT 1",
+        (student_id, body["subjectId"], exam_type_id, exam_date))
+    row = cursor.fetchone()
+    if row:
+        cursor.execute("UPDATE tbl_student_marks SET marks_obtain=%s, total_marks=%s WHERE student_marks_id=%s",
+                       (marks, max_marks, row[0]))
+        return ("updated", [row[0], None if row[1] is None else float(row[1]), None if row[2] is None else float(row[2])])
+    cursor.execute(
+        "SELECT exam_marks_id FROM tbl_exam_marks_master WHERE course_id=%s AND subject_id=%s AND exam_type_id=%s LIMIT 1",
+        (body["courseId"], body["subjectId"], exam_type_id))
+    setup = cursor.fetchone()
+    cursor.execute(
+        """INSERT INTO tbl_student_marks (student_id, subject_id, exam_type_id, marks_obtain,
+           total_marks, exam_date, created_by, created_date, status_, exam_marks_id)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,NOW(),'Active',%s)""",
+        (student_id, body["subjectId"], exam_type_id, marks, max_marks, exam_date, actor,
+         setup[0] if setup else None))
+    return ("created", cursor.lastrowid)
+
+
+def _check(value, max_marks, label):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label}: marks are required.")
+    if not 0 <= number <= float(max_marks):
+        raise ValueError(f"{label}: marks must be between 0 and {max_marks}.")
+    return number
+
+
+def _max_for(cursor, course_subject_id, exam_type_id):
+    cursor.execute(
+        "SELECT max_marks FROM tbl_subject_marks WHERE course_subject_id=%s AND exam_type_id=%s LIMIT 1",
+        (course_subject_id, exam_type_id))
+    row = cursor.fetchone()
+    if not row:
+        raise ValueError("Total marks are not configured for this subject.")
+    return row[0]
+
+
+def _save_all(work):
+    body = request.get_json(force=True) or {}
+    needed = ["instId", "courseId", "subjectId", "yearId", "semId", "examDate", "rows"]
+    if not all(body.get(k) for k in needed):
+        return jsonify({"error": "Complete the exam details first."}), 400
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        exam_date = _normalize_exam_date(body["examDate"])
+        actor = actor_from_body(body)
+        extra = work(cursor, body, exam_date, actor) or {}
+        conn.commit()
+        cursor.close()
+        return jsonify({"ok": True, "count": len(body["rows"]), **extra})
+    except Exception as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc)}), 400
+    finally:
+        conn.close()
+
+
+@external_marks_bp.route("/api/external-marks/bulk", methods=["POST"])
+def submit_all():
+    def work(cursor, body, exam_date, actor):
+        ext_max = _max_for(cursor, body["subjectId"], 2)
+        _find_or_create_exam_schedule(cursor, {**body, "examDate": exam_date}, actor)
+        for r in body["rows"]:
+            name = r.get("registerNo") or r["studentId"]
+            if r.get("internalMarks") not in (None, ""):
+                int_max = _max_for(cursor, body["subjectId"], 1)
+                _upsert(cursor, r["studentId"], body, 1,
+                        _check(r["internalMarks"], int_max, f"{name} internal"), int_max, exam_date, actor)
+            scored = None if r.get("isAbsent") else _check(r.get("scoredMarks"), ext_max, f"{name} external")
+            _upsert(cursor, r["studentId"], body, 2, scored, ext_max, exam_date, actor)
+    return _save_all(work)
+
+
+@external_marks_bp.route("/api/external-marks/upload", methods=["POST"])
+def upload_students():
+    """Creates / enrols students from the Excel rows and saves their internal marks."""
+    def work(cursor, body, exam_date, actor):
+        undo = {"students": [], "created": [], "updated": []}
+        for n, r in enumerate(body["rows"], start=2):
+            reg = str(r.get("Reg No", "")).strip()
+            name = str(r.get("Student Name", "")).strip()
+            if not reg or not name:
+                raise ValueError(f"Excel row {n}: Reg No and Student Name are required.")
+            cursor.execute(
+                """SELECT d.student_id, e.inst_id, e.course_id FROM tbl_student_det d
+                   LEFT JOIN tbl_student_enrol e ON e.student_id = d.student_id
+                   WHERE d.student_reg_no=%s LIMIT 1""", (reg,))
+            found = cursor.fetchone()
+            if found:
+                student_id = found[0]
+                if (str(found[1]), str(found[2])) != (str(body["instId"]), str(body["courseId"])):
+                    raise ValueError(f"Excel row {n}: {reg} belongs to another institute or course.")
+            else:
+                year = str(r.get("Year of Admission", "")).strip()[:4]
+                cursor.execute(
+                    """INSERT INTO tbl_student_det (student_reg_no, student_name, student_dob, admission_year,
+                       student_father_name, student_gender, created_by, created_date, status_)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,NOW(),'Active')""",
+                    (reg, name, r.get("Date of Birth") or None, f"{year}-01-01" if year.isdigit() else None,
+                     r.get("Father Name") or None, r.get("Gender") or None, actor))
+                student_id = cursor.lastrowid
+                undo["students"].append(student_id)
+                cursor.execute(
+                    """INSERT INTO tbl_student_enrol (student_id, inst_id, course_id, year_id,
+                       student_reg_no, created_by, created_date, status_)
+                       VALUES (%s,%s,%s,%s,%s,%s,NOW(),'Active')""",
+                    (student_id, body["instId"], body["courseId"], body["yearId"], reg, actor))
+            keys = (student_id, body["subjectId"], exam_date)
+            cursor.execute(
+                "SELECT exam_type_id FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s AND exam_date=%s", keys)
+            existing = {row[0] for row in cursor.fetchall()}
+            if 2 in existing:
+                continue  # already submitted for this exam
+            value = r.get("Internal Marks")
+            if value not in (None, ""):
+                int_max = _max_for(cursor, body["subjectId"], 1)
+                kind, info = _upsert(cursor, student_id, body, 1, _check(value, int_max, reg), int_max, exam_date, actor)
+                undo[kind].append(info)
+            elif 1 not in existing:
+                # blank marks: still record the student against this subject and exam
+                kind, info = _upsert(cursor, student_id, body, 1, None, None, exam_date, actor)
+                undo[kind].append(info)
+        return {"undo": undo}
+    return _save_all(work)
+
+
+@external_marks_bp.route("/api/external-marks/undo-upload", methods=["POST"])
+def undo_upload():
+    """Reverts Excel uploads that have not been submitted yet."""
+    body = request.get_json(force=True) or {}
+    undo = body.get("undo") or {}
+    subject_id = body.get("subjectId")
+    exam_date = _normalize_exam_date(body.get("examDate"))
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM tbl_student_marks WHERE subject_id=%s AND exam_date=%s AND exam_type_id=2 LIMIT 1",
+            (subject_id, exam_date))
+        submitted = cursor.fetchone()
+        ids = undo.get("students", [])
+        if submitted and (undo.get("created") or undo.get("updated")):
+            raise ValueError("External marks are already submitted for this exam, so the upload cannot be reverted.")
+        for mark_id in undo.get("created", []):
+            cursor.execute("DELETE FROM tbl_student_marks WHERE student_marks_id=%s AND subject_id=%s AND exam_type_id=1",
+                           (mark_id, subject_id))
+        for mark_id, marks, total in reversed(undo.get("updated", [])):
+            cursor.execute("UPDATE tbl_student_marks SET marks_obtain=%s, total_marks=%s WHERE student_marks_id=%s AND subject_id=%s",
+                           (marks, total, mark_id, subject_id))
+        for student_id in ids:
+            cursor.execute("SELECT 1 FROM tbl_student_marks WHERE student_id=%s LIMIT 1", (student_id,))
+            if not cursor.fetchone():
+                cursor.execute("DELETE FROM tbl_student_enrol WHERE student_id=%s", (student_id,))
+                cursor.execute("DELETE FROM tbl_student_det WHERE student_id=%s", (student_id,))
+        conn.commit()
+        cursor.close()
+        return jsonify({"ok": True})
+    except Exception as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc)}), 400
+    finally:
+        conn.close()
+
+
+@external_marks_bp.route("/api/external-marks/remove-unsubmitted", methods=["POST"])
+def remove_unsubmitted():
+    """Removes students whose internal marks were never submitted from one subject + exam."""
+    body = request.get_json(force=True) or {}
+    subject_id = body.get("subjectId")
+    exam_date = _normalize_exam_date(body.get("examDate"))
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        removed = 0
+        for student_id in body.get("studentIds", []):
+            keys = (student_id, subject_id, exam_date)
+            # only the blank row made by Excel upload, and never once External is submitted
+            cursor.execute(
+                "SELECT 1 FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s AND exam_date=%s "
+                "AND (exam_type_id=2 OR total_marks IS NOT NULL) LIMIT 1", keys)
+            if cursor.fetchone():
+                continue
+            cursor.execute(
+                "DELETE FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s AND exam_date=%s AND exam_type_id=1", keys)
+            removed += cursor.rowcount
+            # delete the student too only if Excel created them: no contact details, documents or other marks
+            cursor.execute(
+                """SELECT 1 FROM tbl_student_det d WHERE d.student_id=%s
+                   AND COALESCE(d.student_email,'')='' AND COALESCE(d.student_mobile,'')=''
+                   AND NOT EXISTS (SELECT 1 FROM tbl_student_documents x WHERE x.student_id=d.student_id)
+                   AND NOT EXISTS (SELECT 1 FROM tbl_student_marks m WHERE m.student_id=d.student_id)""",
+                (student_id,))
+            if cursor.fetchone():
+                cursor.execute("DELETE FROM tbl_student_enrol WHERE student_id=%s", (student_id,))
+                cursor.execute("DELETE FROM tbl_student_det WHERE student_id=%s", (student_id,))
+        conn.commit()
+        cursor.close()
+        return jsonify({"removed": removed})
+    except Exception as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc)}), 400
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ arrears
+def _division(cursor, subject_id, exam_type_id):
+    cursor.execute(
+        "SELECT max_marks, pass_marks FROM tbl_subject_marks WHERE course_subject_id=%s AND exam_type_id=%s LIMIT 1",
+        (subject_id, exam_type_id))
+    return cursor.fetchone()
+
+
+def _latest(cursor, student_id, subject_id, exam_type_id):
+    cursor.execute(
+        """SELECT marks_obtain, exam_date FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s
+           AND exam_type_id=%s ORDER BY student_marks_id DESC LIMIT 1""", (student_id, subject_id, exam_type_id))
+    return cursor.fetchone()
+
+
+def _arrears_for(cursor, reg_no):
+    """A subject is an arrear when the latest External is failed or Absent,
+    or the latest Internal is below its pass mark."""
+    cursor.execute(
+        """SELECT d.student_id, d.student_name, i.inst_name, c.course_desc
+           FROM tbl_student_det d
+           JOIN tbl_student_enrol e ON e.student_id = d.student_id
+           LEFT JOIN tbl_inst_master i ON i.inst_id = e.inst_id
+           LEFT JOIN tbl_course_master c ON c.course_id = e.course_id
+           WHERE d.student_reg_no = %s LIMIT 1""", (reg_no,))
+    student = cursor.fetchone()
+    if not student:
+        return None, []
+    cursor.execute("SELECT DISTINCT subject_id FROM tbl_student_marks WHERE student_id=%s AND exam_type_id=2", (student[0],))
+    arrears = []
+    for (subject_id,) in cursor.fetchall():
+        ext_div, int_div = _division(cursor, subject_id, 2), _division(cursor, subject_id, 1)
+        if not ext_div:
+            continue
+        ext = _latest(cursor, student[0], subject_id, 2)
+        cursor.execute(
+            """SELECT marks_obtain FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s
+               AND exam_type_id=1 AND total_marks IS NOT NULL ORDER BY student_marks_id DESC LIMIT 1""",
+            (student[0], subject_id))
+        internal = cursor.fetchone()
+        ext_failed = ext[0] is None or float(ext[0]) < float(ext_div[1] or 0)
+        int_failed = bool(internal and int_div and (internal[0] is None or float(internal[0]) < float(int_div[1] or 0)))
+        if not (ext_failed or int_failed):
+            continue
+        cursor.execute(
+            """SELECT s.subject_desc, y.year_desc FROM tbl_course_subject_map m
+               JOIN tbl_subject_master s ON s.subject_id = m.subject_id
+               LEFT JOIN tbl_year_master y ON y.year_id = m.year_id
+               WHERE m.course_subject_id=%s""", (subject_id,))
+        subject = cursor.fetchone() or ("", "")
+        arrears.append({
+            "subjectId": subject_id, "subject": subject[0], "year": subject[1],
+            "previousExam": ext[1].strftime("%b %Y") if ext[1] else "",
+            "previousDate": str(ext[1])[:10],
+            "previousExternal": None if ext[0] is None else float(ext[0]),
+            "internalMarks": float(internal[0]) if internal and internal[0] is not None else None,
+            "internalAbsent": bool(internal and internal[0] is None),
+            "externalFailed": ext_failed, "internalFailed": int_failed,
+            "totalMarks": float(ext_div[0]), "passMarks": float(ext_div[1] or 0),
+            "internalTotal": float(int_div[0]) if int_div else None,
+            "internalPass": float(int_div[1] or 0) if int_div else None,
+        })
+    return student, arrears
+
+
+@external_marks_bp.route("/api/external-marks/arrears", methods=["GET"])
+def get_arrears():
+    reg_no = (request.args.get("regNo") or "").strip()
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        student, arrears = _arrears_for(cursor, reg_no)
+        cursor.close()
+        if not student:
+            return jsonify({"error": "Reg No not found."}), 404
+        return jsonify({"studentId": student[0], "name": student[1], "institute": student[2],
+                        "course": student[3], "arrears": arrears})
+    finally:
+        conn.close()
+
+
+@external_marks_bp.route("/api/external-marks/arrear-list", methods=["GET"])
+def arrear_list():
+    """Every student who currently has an arrear, one row per subject."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""SELECT DISTINCT d.student_reg_no FROM tbl_student_det d
+                          JOIN tbl_student_marks m ON m.student_id = d.student_id AND m.exam_type_id = 2
+                          ORDER BY d.student_reg_no""")
+        out = []
+        for (reg_no,) in cursor.fetchall():
+            student, arrears = _arrears_for(cursor, reg_no)
+            for a in arrears:
+                out.append({"regNo": reg_no, "name": student[1], "institute": student[2], "course": student[3], **a})
+        cursor.close()
+        return jsonify(out)
+    finally:
+        conn.close()
+
+
+@external_marks_bp.route("/api/external-marks/arrear", methods=["POST"])
+def submit_arrear():
+    body = request.get_json(force=True) or {}
+    exam_date = date.today().isoformat()  # the attempt is recorded on the day it is entered
+    if not body.get("regNo") or not body.get("rows"):
+        return jsonify({"error": "Reg No and marks are required."}), 400
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        student, arrears = _arrears_for(cursor, str(body["regNo"]).strip())
+        if not student:
+            raise ValueError("Reg No not found.")
+        pending = {a["subjectId"]: a for a in arrears}
+        actor = actor_from_body(body)
+        cursor.execute("SELECT course_id FROM tbl_student_enrol WHERE student_id=%s LIMIT 1", (student[0],))
+        course_id = cursor.fetchone()[0]
+        result = []
+        for r in body["rows"]:
+            item = pending.get(r["subjectId"])
+            if not item:
+                raise ValueError("This subject is not an arrear for the student.")
+            name = item["subject"]
+            ctx = {"subjectId": r["subjectId"], "courseId": course_id}
+            has = lambda v: v not in (None, "")
+            ext_given = item["externalFailed"] and (r.get("isAbsent") or has(r.get("scoredMarks")))
+            int_given = item["internalFailed"] and (r.get("isInternalAbsent") or has(r.get("internalMarks")))
+            if not (ext_given or int_given):
+                raise ValueError(f"{name}: enter the new marks.")
+            passed = True
+            if ext_given:
+                scored = None if r.get("isAbsent") else _check(r.get("scoredMarks"), item["totalMarks"], f"{name} external")
+                _upsert(cursor, student[0], ctx, 2, scored, item["totalMarks"], exam_date, actor)
+                passed = passed and scored is not None and scored >= item["passMarks"]
+            elif item["externalFailed"]:
+                passed = False
+            if int_given:
+                internal = None if r.get("isInternalAbsent") else _check(r.get("internalMarks"), item["internalTotal"], f"{name} internal")
+                _upsert(cursor, student[0], ctx, 1, internal, item["internalTotal"], exam_date, actor)
+                passed = passed and internal is not None and internal >= item["internalPass"]
+            elif item["internalFailed"]:
+                passed = False
+            result.append({"subject": name, "result": "Pass" if passed else "Arrear"})
+        conn.commit()
+        cursor.close()
+        return jsonify({"ok": True, "results": result})
+    except Exception as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc)}), 400
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------- updated marks + result
+@external_marks_bp.route("/api/external-marks/updates", methods=["POST"])
+def mark_updates():
+    """For each {studentId, subjectId, examDate}: marks entered AFTER that exam (arrear attempts)
+    and the current Pass / Fail result from the latest internal and external marks."""
+    items = (request.get_json(force=True) or {}).get("items", [])
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        out, config = {}, {}
+        for it in items:
+            sid, subject = it.get("studentId"), it.get("subjectId")
+            if not sid or not subject:
+                continue
+            exam_date = _normalize_exam_date(it.get("examDate"))
+            if subject not in config:
+                config[subject] = (_division(cursor, subject, 1), _division(cursor, subject, 2))
+            int_div, ext_div = config[subject]
+            parts = {}
+            for exam_type in (1, 2):
+                # the row saved for the original exam month
+                cursor.execute(
+                    "SELECT student_marks_id FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s "
+                    "AND exam_type_id=%s AND exam_date=%s ORDER BY student_marks_id DESC LIMIT 1",
+                    (sid, subject, exam_type, exam_date))
+                original = cursor.fetchone()
+                # the newest row of any date (an arrear attempt is a newer row)
+                cursor.execute(
+                    "SELECT student_marks_id, marks_obtain, exam_date FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s "
+                    "AND exam_type_id=%s " + ("AND total_marks IS NOT NULL " if exam_type == 1 else "") +
+                    "ORDER BY student_marks_id DESC LIMIT 1", (sid, subject, exam_type))
+                latest = cursor.fetchone()
+                # updated = the newest row is a different, later attempt than the original exam row
+                updated = bool(latest and (
+                    (original and latest[0] > original[0]) or
+                    (latest[2] and exam_date and str(latest[2])[:10] > str(exam_date)[:10])))
+                parts[exam_type] = {"latest": latest, "updated": updated}
+            result = ""
+            li, le = parts[1]["latest"], parts[2]["latest"]
+            if li and le and int_div and ext_div:
+                ok = le[1] is not None and li[1] is not None and float(le[1]) >= float(ext_div[1] or 0) and float(li[1]) >= float(int_div[1] or 0)
+                result = "Pass" if ok else "Fail"
+            elif le and ext_div and (le[1] is None or float(le[1]) < float(ext_div[1] or 0)):
+                result = "Fail"
+            def verdict(latest, division, allow_absent):
+                if not latest or not division:
+                    return ""
+                if latest[1] is None:
+                    return "Fail" if allow_absent else ""
+                return "Pass" if float(latest[1]) >= float(division[1] or 0) else "Fail"
+            out[f"{sid}-{subject}"] = {
+                "internalResult": verdict(li, int_div, True),    # internal marks only (absent = Fail)
+                "externalResult": verdict(le, ext_div, True),    # external marks only (absent = Fail)
+                "updatedInternal": float(li[1]) if parts[1]["updated"] and li[1] is not None else None,
+                "updatedInternalAbsent": bool(parts[1]["updated"] and li[1] is None),
+                "updatedExternal": float(le[1]) if parts[2]["updated"] and le[1] is not None else None,
+                "updatedExternalAbsent": bool(parts[2]["updated"] and le[1] is None),
+                "result": result,
+            }
+        cursor.close()
+        return jsonify(out)
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------- upload from master
+@external_marks_bp.route("/api/external-marks/map-master", methods=["POST"])
+def map_from_master():
+    """Loads the registered students (institute + course + year [+ admission year]) into one
+    subject + exam, as blank rows, so they appear in the marks table."""
+    body = request.get_json(force=True) or {}
+    needed = ["instId", "courseId", "subjectId", "yearId", "examDate"]
+    exam_date = _normalize_exam_date(body.get("examDate"))
+    if not all(body.get(k) for k in needed) or not exam_date:
+        return jsonify({"error": "Complete the exam details first."}), 400
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT d.student_id, d.admission_year, d.student_reg_no FROM tbl_student_det d
+               JOIN tbl_student_enrol e ON e.student_id = d.student_id
+               WHERE e.inst_id=%s AND e.course_id=%s AND e.year_id=%s ORDER BY d.student_reg_no""",
+            (body["instId"], body["courseId"], body["yearId"]))
+        reg_no = str(body.get("regNo") or "").strip().lower()  # Search: load only this student
+        students = [r[0] for r in cursor.fetchall()
+                    if (not body.get("admissionYear") or str(r[1] or "")[:4] == str(body["admissionYear"]))
+                    and (not reg_no or str(r[2] or "").strip().lower() == reg_no)]
+        if reg_no and not students:
+            cursor.close()
+            return jsonify({"error": f"No student found with Reg No {body.get('regNo')} for this selection."}), 404
+        actor = actor_from_body(body)
+        ctx = {"subjectId": body["subjectId"], "courseId": body["courseId"]}
+        for student_id in students:
+            cursor.execute(
+                "SELECT 1 FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s AND exam_date=%s LIMIT 1",
+                (student_id, body["subjectId"], exam_date))
+            if not cursor.fetchone():
+                _upsert(cursor, student_id, ctx, 1, None, None, exam_date, actor)  # blank row = mapped to this exam
+        conn.commit()
+        cursor.close()
+        return jsonify({"ok": True, "count": len(students)})
+    except Exception as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc)}), 400
+    finally:
+        conn.close()
