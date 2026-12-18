@@ -2,7 +2,7 @@
 // Subjects hierarchy on the BOME/BOEN board dashboard. Everything else in the
 // app keeps reading from the mock SEED_DATA - only these endpoints are real.
 
-const BASE_URL = "/api";
+const BASE_URL = import.meta.env.DEV ? `http://${window.location.hostname}:5001/api` : "/api";
 
 async function request(path, options) {
   const res = await fetch(`${BASE_URL}${path}`, {
@@ -430,9 +430,27 @@ export function lookupPincode(pin) {
   return request(`/pincode/${pin}`);
 }
 
-export function getExternalMarks({ subjectId, examTypeId = 2 }) {
-  return request(`/external-marks?subjectId=${subjectId}&examTypeId=${examTypeId}`);
+export function getExternalMarks({ subjectId, examDate, examTypeId = 2 }) {
+  return request(`/external-marks?subjectId=${subjectId}&examTypeId=${examTypeId}&examDate=${encodeURIComponent(examDate)}`);
 }
 export function saveExternalMarks(payload) {
   return request("/external-marks", { method: "POST", body: JSON.stringify(payload) });
 }
+export function getMarksheet(regNo, examDate) {
+  const q = new URLSearchParams({ regNo });
+  if (examDate) q.set("examDate", examDate);
+  return request(`/marksheet?${q.toString()}`);
+}
+
+export const getExamMonths = () => request("/exam-months");
+export const addExamMonth = (payload) => request("/exam-months", { method: "POST", body: JSON.stringify(payload) });
+export const deleteExamMonth = (id) => request(`/exam-months/${id}`, { method: "DELETE" });
+export const submitAllMarks = (payload) => request("/external-marks/bulk", { method: "POST", body: JSON.stringify(payload) });
+export const uploadMarksStudents = (payload) => request("/external-marks/upload", { method: "POST", body: JSON.stringify(payload) });
+export const undoUpload = (payload) => request("/external-marks/undo-upload", { method: "POST", body: JSON.stringify(payload) });
+export const removeUnsubmitted = (payload) => request("/external-marks/remove-unsubmitted", { method: "POST", body: JSON.stringify(payload) });
+export const getArrears = (regNo) => request(`/external-marks/arrears?regNo=${encodeURIComponent(regNo)}`);
+export const getArrearList = () => request("/external-marks/arrear-list");
+export const submitArrear = (payload) => request("/external-marks/arrear", { method: "POST", body: JSON.stringify(payload) });
+export const getMarkUpdates = (items) => request("/external-marks/updates", { method: "POST", body: JSON.stringify({ items }) });
+export const mapFromMaster = (payload) => request("/external-marks/map-master", { method: "POST", body: JSON.stringify(payload) });

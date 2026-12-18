@@ -2,14 +2,15 @@ import { useState, useMemo } from "react";
 import { FileText, Trash2, Search, Filter, ChevronLeft, ChevronRight } from "lucide-react";
 import StatusBadge from "./StatusBadge.jsx";
 import IconButton from "./IconButton.jsx";
-import { formatDate } from "../utils.js";
+import { formatDate, passOrFail } from "../utils.js";
 import ExportMenu from "./ExportMenu.jsx";
+import { useMarkUpdates, updatedInternalText, ResultText } from "./MarkUpdates.jsx";
 
 const STATUS_FILTERS = ["Pending", "Approved", "Rejected", "Verified", "Submitted"];
 
 // Creator's own internal-marks submissions.
 // Columns: Sl.No, Reg No, Course, Subject, Scored Marks, Total Marks, Pass Marks,
-//          Present/Absent, Status, Uploaded On, Actions
+//          Present/Absent, Updated Internal, Result, Status, Uploaded On, Actions
 export default function MyRequestsTable({
   changes,
   students = [],
@@ -24,10 +25,22 @@ export default function MyRequestsTable({
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(5);
 
+  // latest (arrear) internal mark + Pass/Fail per student + subject - same data as the Approvals table
+  const updates = useMarkUpdates(
+    changes.map((c) => ({ studentId: c.payload.studentId, subjectId: c.payload.subjectId, examDate: c.payload.examDate })),
+  );
+
   const studentById = (id) => students.find((s) => String(s.id) === String(id));
   const isAbsent = (c) => !!c.payload?.isAbsent || c.payload?.result === "Absent";
   const attendanceOf = (c) => (isAbsent(c) ? "Absent" : "Present");
   const show = (v) => (v === null || v === undefined || v === "" ? "-" : v);
+  const updateOf = (c) => updates[`${c.payload.studentId}-${c.payload.subjectId}`];
+  const resultOf = (c) => {
+    const u = updateOf(c);
+    const result = c.payload?.result || passOrFail(c.payload?.scoredMarks, c.payload?.passMarks);
+    const fallback = isAbsent(c) || result === "Absent" ? "Fail" : result;
+    return u?.updatedInternal != null || u?.updatedInternalAbsent ? u.internalResult : fallback || u?.internalResult;
+  };
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -64,6 +77,8 @@ export default function MyRequestsTable({
       show(c.payload.totalMarks),
       show(c.payload.passMarks),
       attendanceOf(c),
+      updatedInternalText(updateOf(c)),
+      resultOf(c) ?? "-",
       c.status ?? "",
       formatDate(c.requestedDate?.slice(0, 10)) ?? "",
     ];
@@ -98,7 +113,7 @@ export default function MyRequestsTable({
             disabled={rows.length === 0}
             getData={() => ({
               title: "My Requests - Internal Marks",
-              headers: ["Sl.No", "Reg No", "Student Name", "Course", "Subject", "Scored Marks", "Total Marks", "Pass Marks", "Present/Absent", "Status", "Uploaded On"],
+              headers: ["Sl.No", "Reg No", "Student Name", "Course", "Subject", "Scored Marks", "Total Marks", "Pass Marks", "Present/Absent", "Updated Internal", "Result", "Status", "Uploaded On"],
               rows: rows.map(exportRow),
             })}
           />
@@ -111,13 +126,13 @@ export default function MyRequestsTable({
             <tr>
               <th>Sl.No</th><th>Reg No</th><th>Student Name</th><th>Course</th><th>Subject</th>
               <th>Scored Marks</th><th>Total Marks</th><th>Pass Marks</th>
-              <th>Present/Absent</th><th>Status</th><th>Uploaded On</th><th>Actions</th>
+              <th>Present/Absent</th><th>Updated Internal</th><th>Result</th><th>Status</th><th>Uploaded On</th><th>Actions</th>
             </tr>
           </thead>
           <tbody>
             {pageRows.length === 0 ? (
               <tr>
-                <td colSpan={12} className="empty-state">
+                <td colSpan={14} className="empty-state">
                   <div className="table-empty"><span>Nothing submitted yet</span></div>
                 </td>
               </tr>
@@ -141,6 +156,8 @@ export default function MyRequestsTable({
                         {absent ? "Absent" : "Present"}
                       </span>
                     </td>
+                    <td data-label="Updated Internal">{updatedInternalText(updateOf(change))}</td>
+                    <td data-label="Result"><ResultText value={resultOf(change)} /></td>
                     <td data-label="Status"><StatusBadge status={change.status} /></td>
                     <td data-label="Uploaded On">{formatDate(change.requestedDate?.slice(0, 10))}</td>
                     <td data-label="Actions">

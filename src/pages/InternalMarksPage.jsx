@@ -1,6 +1,10 @@
+import * as XLSX from "xlsx";
 import { useState, useEffect, useMemo } from "react";
-import { CircleCheck, X } from "lucide-react";
+import { CircleCheck, Search, X } from "lucide-react";
 import * as api from "../api.js";
+import { useMarkUpdates, updatedInternalText, ResultText } from "../components/MarkUpdates.jsx";
+import AlertDialog from "../components/AlertDialog.jsx";
+import ConfirmDialog from "../components/ConfirmDialog.jsx";
 import { passOrFail, formatDate } from "../utils.js";
 import MyRequestsTable from "../components/MyRequestsTable.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
@@ -34,7 +38,8 @@ export default function InternalMarksPage({ institutionId, username }) {
   });
 
   // Month and Year of the exam are entered separately; the saved value is "<month> <year>".
-  const examDateLabel = `${schedule.examMonth.trim()} ${schedule.examYear.trim()}`.trim();
+  const examDateLabel = schedule.exam || "";
+
 
   // Per-row state is keyed by `${subjectId}::${studentId}` so nothing leaks between subjects.
   const [rowScored, setRowScored] = useState({});
@@ -46,6 +51,24 @@ export default function InternalMarksPage({ institutionId, username }) {
   const [touched, setTouched] = useState({});
 
   const [myRequests, setMyRequests] = useState([]);
+  const [exams, setExams] = useState([]);
+  const [saved, setSaved] = useState({}); // studentId -> row in tbl_student_marks for this subject + exam
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [loadedKey, setLoadedKey] = useState("");
+  const [searchText, setSearchText] = useState(""); // typed Reg No
+  const [searchReg, setSearchReg] = useState(""); // Reg No applied when Search is clicked
+  const [confirm, setConfirm] = useState(null);
+
+  function refreshSaved() {
+    setSaved({});
+    if (!schedule.subjectId || !examDateLabel) return;
+    api
+      .getExternalMarks({ subjectId: schedule.subjectId, examDate: examDateLabel, examTypeId: 1 })
+      .then((l) => setSaved(Object.fromEntries(l.map((r) => [String(r.studentId), r]))))
+      .catch(() => setSaved({}));
+  }
+  useEffect(refreshSaved, [schedule.subjectId, examDateLabel, myRequests]); // eslint-disable-line react-hooks/exhaustive-deps
   const [viewingRequest, setViewingRequest] = useState(null);
   const [editingRequest, setEditingRequest] = useState(null);
 
@@ -82,6 +105,7 @@ export default function InternalMarksPage({ institutionId, username }) {
   useEffect(() => {
     api.getCourses(institutionId).then(setCourses).catch(() => setCourses([]));
     api.getInstitutionStudents(institutionId).then(setStudents).catch(() => setStudents([]));
+    api.getExamMonths().then(setExams).catch(() => setExams([]));
     api.getYears().then(setYears).catch(() => setYears([]));
     api.getExamSems().then(setSems).catch(() => setSems([]));
     refreshMyRequests();
@@ -114,11 +138,12 @@ export default function InternalMarksPage({ institutionId, username }) {
     setRowScored({});
     setRowAbsent({});
     setRowState({});
+    setNotice("");
     setOptimisticLocks({});
     setError("");
     if (schedule.subjectId) refreshMyRequests();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [schedule.courseId, schedule.subjectId]);
+  }, [schedule.courseId, schedule.subjectId, examDateLabel]);
 
   // ---------- derived values ----------
   const activeSubject = useMemo(
@@ -140,9 +165,8 @@ export default function InternalMarksPage({ institutionId, username }) {
     subjectId: !schedule.subjectId && "Subject is required.",
     yearId: !schedule.yearId && "Year is required.",
     semId: !schedule.semId && "Semester is required.",
-    examMonth: !schedule.examMonth.trim() && "Month of Exam is required.",
-    examYear: !/^\d{4}$/.test(schedule.examYear.trim()) && "Enter a 4-digit year, e.g. 2026.",
-    admissionYear: !/^\d{4}$/.test(String(schedule.admissionYear).trim()) && "Enter a 4-digit year, e.g. 2025.",
+    exam: !examDateLabel && "Month & Year of Exam is required.",
+    admissionYear: !/^\d{4}$/.test(String(schedule.admissionYear)) && "Enter a 4-digit year, e.g. 2026.",
   };
   const scheduleValid = Object.values(scheduleErrors).every((e) => !e);
   const fieldError = (key) =>
@@ -188,16 +212,17 @@ export default function InternalMarksPage({ institutionId, username }) {
     });
   }, [lockedForSubject]);
 
-  // Students of this course, narrowed by the chosen Year and the typed Year of Admission.
-  const yearStudents = useMemo(() => {
-    const yr = String(schedule.admissionYear).trim();
-    const yearOf = (s) => String(s.admissionYear || "").slice(0, 4);
-    return courseStudents.filter(
-      (s) =>
-        (!schedule.yearId || String(s.yearId) === String(schedule.yearId)) &&
-        (!/^\d{4}$/.test(yr) || yearOf(s) === yr),
-    );
-  }, [courseStudents, schedule.admissionYear, schedule.yearId]);
+  // Students of this course + year who are recorded for this subject + exam
+  // students appear only after "Upload from Master" is clicked for the CURRENT selection
+  const selectionKey = JSON.stringify([schedule.courseId, schedule.subjectId, schedule.yearId, schedule.semId, examDateLabel, schedule.admissionYear]);
+  const loaded = loadedKey === selectionKey;
+  const yearStudents = useMemo(
+    () => courseStudents.filter((s) =>
+      String(s.yearId) === String(schedule.yearId) &&
+      String(s.admissionYear || "").slice(0, 4) === String(schedule.admissionYear) &&
+      loaded && (saved[String(s.id)] || lockedForSubject[String(s.id)])),
+    [courseStudents, schedule.yearId, schedule.admissionYear, saved, lockedForSubject, loaded],
+  );
 
   // Subjects offered in the chosen Year + Semester (from the Course-Subject mapping).
   const yearName = years.find((y) => String(y.id) === String(schedule.yearId))?.name;
@@ -219,63 +244,128 @@ export default function InternalMarksPage({ institutionId, username }) {
   }, [visibleSubjects]);
 
   // Every student stays in the table; a submitted one is shown locked (Submit disabled).
-  const shownStudents = yearStudents;
+  // after Search only the student of that Reg No is shown; after Upload from Master all students are
+  const shownStudents = useMemo(
+    () => (searchReg.trim()
+      ? yearStudents.filter((s) => String(s.registerNo || "").trim().toLowerCase() === searchReg.trim().toLowerCase())
+      : yearStudents),
+    [yearStudents, searchReg],
+  );
 
-  // ---------- submit one row ----------
-  async function handleRowSubmit(student) {
+  // a student is locked once requested, or once marks are already saved
+  function lockFor(sid) {
+    const requested = lockedForSubject[sid] || optimisticLocks[rowKey(schedule.subjectId, sid)];
+    if (requested) return requested;
+    const m = saved[sid];
+    return m && m.scoredMarks != null ? { status: "Saved", scoredMarks: m.scoredMarks, isAbsent: false } : null;
+  }
+  const pending = shownStudents.filter((st) => !lockFor(String(st.id)));
+  const updates = useMarkUpdates(
+    schedule.subjectId && examDateLabel ? shownStudents.map((st) => ({ studentId: st.id, subjectId: Number(schedule.subjectId), examDate: examDateLabel })) : [],
+  );
+
+  function examReady() {
     setError("");
-    if (!scheduleValid) {
-      setTouched({ courseId: true, subjectId: true, yearId: true, semId: true, examMonth: true, examYear: true, admissionYear: true });
-      setError("Please complete the exam details before submitting marks.");
-      return;
-    }
-    const sid = String(student.id);
-    const key = rowKey(schedule.subjectId, sid);
-    const absent = !!rowAbsent[key];
-    const scored = rowScored[key];
+    setNotice("");
+    if (scheduleValid) return true;
+    setTouched({ courseId: true, subjectId: true, yearId: true, semId: true, exam: true, admissionYear: true });
+    setError("Please complete the exam details first.");
+    return false;
+  }
 
-    if (!absent) {
-      if (scored === "" || scored == null) return setRowState((p) => ({ ...p, [key]: "Enter scored marks first." }));
-      if (totalMarks == null) return setRowState((p) => ({ ...p, [key]: "No marks configured by the Department." }));
-      if (Number(scored) > Number(totalMarks)) return setRowState((p) => ({ ...p, [key]: "Cannot exceed Total." }));
-      if (Number(scored) < 0) return setRowState((p) => ({ ...p, [key]: "Cannot be negative." }));
-    }
-
-    setRowState((p) => ({ ...p, [key]: "submitting" }));
+  async function handleSubmitAll() {
+    if (!examReady()) return;
+    if (totalMarks == null) return setError("No marks configured by the Department.");
+    const bad = pending.filter((st) => {
+      const key = rowKey(schedule.subjectId, String(st.id));
+      const v = rowScored[key] ?? "";
+      return !rowAbsent[key] && (v === "" || Number(v) < 0 || Number(v) > Number(totalMarks));
+    });
+    if (bad.length) return setError(`Enter valid marks (0 to ${totalMarks}) or mark Absent for: ${bad.map((st) => st.registerNo).join(", ")}`);
+    setConfirm({ title: "Submit marks?", message: `Submit marks of ${pending.length} students for approval?`, label: "Submit", onConfirm: async () => {
+    setConfirm(null);
+    setBusy(true);
+    let done = 0;
     try {
-      await api.submitPendingChange({
-        entityType: "internal_marks",
-        action: "create",
-        entityId: null,
-        institutionId,
-        actor: username,
-        payload: {
-          courseId: Number(schedule.courseId),
-          subjectId: Number(schedule.subjectId),
-          admissionYear: String(schedule.admissionYear).trim(),
-          yearId: Number(schedule.yearId),
-          semId: Number(schedule.semId),
-          examCatId: null,
-          examSessionId: null,
-          examDate: examDateLabel,
-          studentId: Number(student.id),
-          scoredMarks: absent ? null : Number(scored),
-          totalMarks: totalMarks != null ? Number(totalMarks) : null,
-          passMarks: passMarks != null ? Number(passMarks) : null,
-          result: absent ? "Absent" : passOrFail(scored, passMarks),
-          isAbsent: absent,
-        },
-      });
-      setOptimisticLocks((p) => ({
-        ...p,
-        [key]: { status: "Pending", scoredMarks: absent ? null : Number(scored), isAbsent: absent },
-      }));
-      setRowScored((p) => ({ ...p, [key]: "" }));
-      setRowState((p) => ({ ...p, [key]: "" }));
-      refreshMyRequests();
+      for (const student of pending) {
+        const key = rowKey(schedule.subjectId, String(student.id));
+        const absent = !!rowAbsent[key];
+        const scored = absent ? null : Number(rowScored[key]);
+        await api.submitPendingChange({
+          entityType: "internal_marks",
+          action: "create",
+          entityId: null,
+          institutionId,
+          actor: username,
+          payload: {
+            courseId: Number(schedule.courseId),
+            subjectId: Number(schedule.subjectId),
+            admissionYear: String(student.admissionYear || "").slice(0, 4),
+            yearId: Number(schedule.yearId),
+            semId: Number(schedule.semId),
+            examCatId: null,
+            examSessionId: null,
+            examDate: examDateLabel,
+            studentId: Number(student.id),
+            scoredMarks: scored,
+            totalMarks: Number(totalMarks),
+            passMarks: passMarks != null ? Number(passMarks) : null,
+            result: absent ? "Absent" : passOrFail(scored, passMarks),
+            isAbsent: absent,
+          },
+        });
+        done += 1;
+      }
+      setNotice(`${done} students sent for approval.`);
     } catch (err) {
-      setRowState((p) => ({ ...p, [key]: err.message || "Could not submit." }));
+      setError(`${done} submitted, then stopped: ${err.message}`);
+    } finally {
+      setBusy(false);
+      refreshMyRequests();
     }
+    } });
+  }
+
+  // loads students of this selection into the table: all of them, or only the one Reg No (Search)
+  async function loadStudents(regNo) {
+    if (!examReady()) return false;
+    setBusy(true);
+    try {
+      await api.mapFromMaster({
+        actor: username,
+        instId: Number(institutionId),
+        courseId: Number(schedule.courseId),
+        subjectId: Number(schedule.subjectId),
+        yearId: Number(schedule.yearId),
+        semId: Number(schedule.semId),
+        examDate: examDateLabel,
+        admissionYear: String(schedule.admissionYear),
+        ...(regNo ? { regNo } : {}),
+      });
+      setLoadedKey(selectionKey);
+      refreshSaved();
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Upload from Master -> every student of this selection
+  async function uploadFromMaster() {
+    if (await loadStudents()) {
+      setSearchReg("");
+      setSearchText("");
+    }
+  }
+
+  // Search -> only the student of that Reg No
+  async function searchStudent() {
+    const q = searchText.trim();
+    if (!q) { setError("Enter the Reg No to search."); return; }
+    if (await loadStudents(q)) setSearchReg(q);
   }
 
   const segBtn = (active, danger) => ({
@@ -294,8 +384,6 @@ export default function InternalMarksPage({ institutionId, username }) {
       <div className="page-heading">
         <div><h2>Internal Marks Management</h2></div>
       </div>
-
-      {error && <div className="login-error">{error}</div>}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
         {/* ===== Exam details (one grid, so every field is aligned and styled the same) ===== */}
@@ -330,6 +418,20 @@ export default function InternalMarksPage({ institutionId, username }) {
             </label>
 
             <label>
+              <span>Subject *</span>
+              <select
+                value={schedule.subjectId}
+                disabled={!schedule.courseId}
+                onBlur={() => markTouched("subjectId")}
+                onChange={(e) => setScheduleField("subjectId", e.target.value)}
+              >
+                <option value="">{schedule.courseId ? "Select subject" : "Select a course first"}</option>
+                {visibleSubjects.map((s) => (<option key={s.id} value={s.id}>{s.subject}</option>))}
+              </select>
+              {fieldError("subjectId")}
+            </label>
+
+            <label>
               <span>Assessment Type</span>
               <input value="Internal Assessment" readOnly style={{ background: "var(--soft-gray)", cursor: "not-allowed" }} />
             </label>
@@ -352,46 +454,13 @@ export default function InternalMarksPage({ institutionId, username }) {
               {fieldError("semId")}
             </label>
 
-            {/* row 2 */}
             <label>
-              <span>Subject *</span>
-              <select
-                value={schedule.subjectId}
-                disabled={!schedule.courseId}
-                onBlur={() => markTouched("subjectId")}
-                onChange={(e) => setScheduleField("subjectId", e.target.value)}
-              >
-                <option value="">{schedule.courseId ? "Select subject" : "Select a course first"}</option>
-                {visibleSubjects.map((s) => (<option key={s.id} value={s.id}>{s.subject}</option>))}
+              <span>Month & Year of Exam *</span>
+              <select value={examDateLabel} onBlur={() => markTouched("exam")} onChange={(e) => setScheduleField("exam", e.target.value)}>
+                <option value="">Select exam</option>
+                {exams.map((x) => (<option key={x.id} value={x.label}>{x.label}</option>))}
               </select>
-              {fieldError("subjectId")}
-            </label>
-
-            {/* TODO: replace Month of Exam with a master-data dropdown once the master is ready */}
-            <label>
-              <span>Month of Exam *</span>
-              <input
-                type="text"
-                placeholder="e.g. Feb-March"
-                value={schedule.examMonth}
-                onBlur={() => markTouched("examMonth")}
-                onChange={(e) => setScheduleField("examMonth", e.target.value)}
-              />
-              {fieldError("examMonth")}
-            </label>
-
-            <label>
-              <span>Year of Exam *</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={4}
-                placeholder="e.g. 2026"
-                value={schedule.examYear}
-                onBlur={() => markTouched("examYear")}
-                onChange={(e) => setScheduleField("examYear", e.target.value.replace(/\D/g, ""))}
-              />
-              {fieldError("examYear")}
+              {fieldError("exam")}
             </label>
 
             <label>
@@ -400,7 +469,7 @@ export default function InternalMarksPage({ institutionId, username }) {
                 type="text"
                 inputMode="numeric"
                 maxLength={4}
-                placeholder="e.g. 2025"
+                placeholder="e.g. 2026"
                 value={schedule.admissionYear}
                 onBlur={() => markTouched("admissionYear")}
                 onChange={(e) => setScheduleField("admissionYear", e.target.value.replace(/\D/g, ""))}
@@ -408,15 +477,20 @@ export default function InternalMarksPage({ institutionId, username }) {
               {fieldError("admissionYear")}
             </label>
           </div>
+
+          <div className="form-grid" style={{ gridTemplateColumns: "minmax(180px, 300px) auto", justifyContent: "start", alignItems: "end", marginTop: 16 }}>
+            <label><span>Reg No *</span><input value={searchText} placeholder="Enter student Reg No" onChange={(e) => { setSearchText(e.target.value); if (!e.target.value.trim()) setSearchReg(""); }} /></label>
+            <button type="button" className="primary-btn" style={{ width: "auto", minHeight: 44, padding: "0 28px" }} disabled={busy} onClick={searchStudent}><Search size={18} /> Search</button>
+          </div>
         </section>
 
         {/* ===== Students table ===== */}
         <section className="data-table-card" style={{ width: "100%" }}>
           <div className="data-table-heading"><div><h3>Student Marks</h3></div></div>
 
-          {!schedule.courseId || !schedule.subjectId ? (
+          {!schedule.courseId || !schedule.subjectId || !schedule.yearId || !schedule.semId || !examDateLabel || !/^\d{4}$/.test(String(schedule.admissionYear)) ? (
             <div className="table-empty" style={{ padding: "24px 8px" }}>
-              <span>Select a course and subject to see its students.</span>
+              <span>Select all the exam details to see the students.</span>
             </div>
           ) : (
             <>
@@ -424,6 +498,14 @@ export default function InternalMarksPage({ institutionId, username }) {
                 {internalDivision
                   ? `Total Marks ${totalMarks} \u00b7 Pass Marks ${passMarks} (from Department config)`
                   : "This subject has no Internal Assessment total/pass marks configured by the Department yet."}
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 12 }}>
+                <span className="primary-btn" style={{ cursor: "default", display: "inline-flex", alignItems: "center", gap: 10, width: "auto", fontSize: "1rem" }}>
+                  Total Strength
+                  <strong style={{ background: "#fff", color: "#0b3d3a", borderRadius: 6, padding: "2px 12px", fontSize: "1.2rem" }}>{shownStudents.length}</strong>
+                </span>
+                <button type="button" className="primary-btn" style={{ width: "auto" }} disabled={busy} onClick={uploadFromMaster}>Upload from Master</button>
               </div>
 
               <div className="table-wrap data-table-scroll">
@@ -434,21 +516,23 @@ export default function InternalMarksPage({ institutionId, username }) {
                       <th>Reg No</th>
                       <th>Student Name</th>
                       <th>Attendance</th>
-                      <th>Scored Marks</th>
+                      <th>Internal Marks</th>
                       <th>Total Marks</th>
                       <th>Pass Marks</th>
-                      <th>Actions</th>
+                      <th>Status</th><th>Updated Internal</th><th>Result</th>
                     </tr>
                   </thead>
                   <tbody>
                     {shownStudents.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="empty-state">
+                        <td colSpan={10} className="empty-state">
                           <div className="table-empty">
                             <span>
-                              {yearStudents.length > 0
-                                ? "No students to show."
-                                : "No students found for this course, year and year of admission."}
+                              {searchReg.trim()
+                                ? `No student found with Reg No ${searchReg.trim()}.`
+                                : yearStudents.length > 0
+                                  ? "No students to show."
+                                  : "No students loaded. Click Upload from Master or search a Reg No."}
                             </span>
                           </div>
                         </td>
@@ -457,10 +541,11 @@ export default function InternalMarksPage({ institutionId, username }) {
                       shownStudents.map((student, i) => {
                         const sid = String(student.id);
                         const key = rowKey(schedule.subjectId, sid);
-                        const locked = lockedForSubject[sid] || optimisticLocks[key];
+                        const locked = lockFor(sid);
                         const absent = locked ? locked.isAbsent : !!rowAbsent[key];
                         const scored = locked ? (locked.scoredMarks ?? "") : (rowScored[key] ?? "");
                         const exceeds = scored !== "" && totalMarks != null && Number(scored) > Number(totalMarks);
+                        const rowResult = !absent && scored !== "" && !exceeds ? passOrFail(scored, passMarks) : null;
                         const st = rowState[key];
                         return (
                           <tr key={sid}>
@@ -486,28 +571,24 @@ export default function InternalMarksPage({ institutionId, username }) {
                                 style={{ width: 110, minHeight: 38, ...(locked ? { background: "var(--soft-gray)", cursor: "not-allowed" } : {}) }}
                               />
                               {exceeds && <div style={{ color: "#b00020", fontSize: "0.72rem" }}>Cannot exceed {totalMarks}</div>}
+                              {rowResult && <div style={{ color: rowResult === "Pass" ? "#1e7e34" : "#b00020", fontSize: "0.72rem", fontWeight: 700 }}>{rowResult}</div>}
                             </td>
                             <td data-label="Total Marks">{totalMarks ?? "-"}</td>
                             <td data-label="Pass Marks">{passMarks ?? "-"}</td>
-                            <td data-label="Actions">
-                              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                                <button
-                                  className="primary-btn"
-                                  style={{ padding: "6px 12px", fontSize: "0.8rem" }}
-                                  disabled={!!locked || st === "submitting" || exceeds || totalMarks == null || (!absent && scored === "")}
-                                  onClick={() => handleRowSubmit(student)}
-                                >
-                                  {locked ? "Submitted" : st === "submitting" ? "Submitting\u2026" : "Submit"}
-                                </button>
-                                {st && st !== "submitting" && <small style={{ color: "#b00020" }}>{st}</small>}
-                              </div>
-                            </td>
+                            <td data-label="Status">{lockFor(String(student.id))?.status || "Not submitted"}</td>
+                            <td data-label="Updated Internal">{updatedInternalText(updates[`${sid}-${schedule.subjectId}`])}</td><td data-label="Result"><ResultText value={updates[`${sid}-${schedule.subjectId}`]?.internalResult} /></td>
                           </tr>
                         );
                       })
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 16 }}>
+                <button type="button" className="primary-btn" style={{ width: "auto" }} disabled={busy || !pending.length} onClick={handleSubmitAll}>
+                  {busy ? "Please wait\u2026" : "Submit All"}
+                </button>
               </div>
             </>
           )}
@@ -569,6 +650,13 @@ export default function InternalMarksPage({ institutionId, username }) {
           onSave={(values) => handleResubmitRequest(editingRequest, values)}
         />
       )}
+      {confirm && (
+        <ConfirmDialog title={confirm.title} message={confirm.message} confirmLabel={confirm.label}
+          confirmClass={confirm.label === "Revert" ? "primary-btn danger-btn" : "primary-btn"}
+          onConfirm={confirm.onConfirm} onCancel={() => setConfirm(null)} />
+      )}
+      {notice && <AlertDialog title="Done" message={notice} onClose={() => setNotice("")} />}
+      {error && <AlertDialog message={error} onClose={() => setError("")} />}
     </section>
   );
 }

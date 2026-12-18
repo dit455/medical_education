@@ -250,6 +250,15 @@ export const ROUTES = [
     workflow: true,
   },
   {
+    key: "exam-schedule",
+    label: "Exam Schedule",
+    icon: BadgeCheck,
+    roles: BOARD_ROLES,
+    group: "Examination",
+    type: "exam-schedule",
+    title: "Exam Schedule",
+  },
+  {
     key: "external-marks",
     label: "External Marks Management",
     icon: BadgeCheck,
@@ -257,6 +266,15 @@ export const ROUTES = [
     group: "Examination",
     type: "external-marks",
     title: "External Marks Management",
+  },
+  {
+  key: "marksheet",
+  label: "Marksheet",
+  icon: FileText,
+  roles: BOARD_ROLES,
+  group: "Examination",
+  type: "marksheet",
+  title: "Marksheet",
   },
   {
     key: "reports",

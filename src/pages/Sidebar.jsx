@@ -38,7 +38,9 @@ const BOARD_MENU = [
   {
     label: "Examination",
     items: [
+      { label: "Exam Schedule", icon: BadgeCheck, routeKey: "exam-schedule" },
       { label: "External Marks Management", icon: BadgeCheck, routeKey: "external-marks" },
+      { label: "Marksheet", icon: FileText, routeKey: "marksheet" },
       //{ label: "Exam Schedule", icon: CalendarCheck, routeKey: "schedule-approval" },
       //{ label: "Subject Marks", icon: BadgeCheck, routeKey: "subject-marks" },
     ],

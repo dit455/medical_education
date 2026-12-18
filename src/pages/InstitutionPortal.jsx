@@ -9,6 +9,7 @@ import StatusBadge from "../components/StatusBadge.jsx";
 import IconButton from "../components/IconButton.jsx";
 import { ENTITY_FIELDS, ENTITY_COLUMNS } from "../data.js";
 import * as api from "../api.js";
+import { useMarkUpdates, updatedInternalText, ResultText } from "../components/MarkUpdates.jsx";
 
 // Institution-login landing page, scoped to Students + Internal Marks only.
 // Creator: picks Course -> Subject (existing academic master data - not
@@ -237,6 +238,9 @@ const REVIEW_VIEW_ORDER = [
   // was direct-write) are intentionally excluded here so they never surface
   // on this page again.
   const reviewChanges = pendingChanges.filter((c) => c.entityType === "internal_marks");
+  const updates = useMarkUpdates(
+    reviewChanges.map((c) => ({ studentId: c.payload.studentId, subjectId: c.payload.subjectId, examDate: c.payload.examDate })),
+  );
 
   function studentById(id) {
     return students.find((s) => String(s.id) === String(id));
@@ -551,6 +555,8 @@ const REVIEW_VIEW_ORDER = [
                   <th>Total Marks</th>
                   <th>Pass Marks</th>
                   <th>Present/Absent</th>
+                  <th>Updated Internal</th>
+                  <th>Result</th>
                   <th>Status</th>
                   <th>Uploaded On</th>
                   <th>Actions</th>
@@ -559,7 +565,7 @@ const REVIEW_VIEW_ORDER = [
               <tbody>
                   {reviewPageRows.length === 0 ? (
                   <tr>
-                    <td colSpan={12} className="empty-state">
+                    <td colSpan={14} className="empty-state">
                       <div className="table-empty">
                         <span>No marks requests to review</span>
                       </div>
@@ -584,6 +590,15 @@ const REVIEW_VIEW_ORDER = [
                             {v.absent ? "Absent" : "Present"}
                           </span>
                         </td>
+                        {(() => {
+                          const u = updates[`${change.payload.studentId}-${change.payload.subjectId}`];
+                          const fallback = v.absent || v.result === "Absent" ? "Fail" : v.result;
+                          const shown = { result: u?.updatedInternal != null || u?.updatedInternalAbsent ? u.internalResult : fallback || u?.internalResult };
+                          return (<>
+                            <td data-label="Updated Internal">{updatedInternalText(u)}</td>
+                            <td data-label="Result"><ResultText value={shown.result} /></td>
+                          </>);
+                        })()}
                         <td data-label="Status">
                           <StatusBadge status={change.status} />
                         </td>

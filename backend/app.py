@@ -28,6 +28,8 @@ from routes.subjects import subjects_bp
 from routes.student_reg import student_reg_bp
 from routes.feedback import feedback_bp
 from routes.external_marks import external_marks_bp
+from routes.marksheet import marksheet_bp
+from routes.exam_months import exam_months_bp
 
 
 app = Flask(__name__)
@@ -52,6 +54,8 @@ app.register_blueprint(approvals_bp)
 app.register_blueprint(auth_bp)
 app.register_blueprint(feedback_bp)
 app.register_blueprint(external_marks_bp)
+app.register_blueprint(marksheet_bp)
+app.register_blueprint(exam_months_bp)
 
 ensure_super_admin()
 

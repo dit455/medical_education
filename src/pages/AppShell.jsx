@@ -15,6 +15,8 @@ import StudentRegistrationPage from "./StudentRegistrationPage.jsx";
 import StudentManagementPage from "./StudentManagementPage.jsx";
 import InternalMarksPage from "./InternalMarksPage.jsx";
 import ExternalMarksPage from "./ExternalMarksPage.jsx";
+import MarksheetPage from "./MarksheetPage.jsx";
+import ExamSchedulePage from "./ExamSchedulePage.jsx";
 import InstitutionPortal from "./InstitutionPortal.jsx";
 import ApprovalsPage from "./ApprovalsPage.jsx";
 import { ROUTES } from "../routes.js";
@@ -159,8 +161,12 @@ export default function AppShell({
             <StudentManagementPage institutionId={institutionId} username={username} />
           ) : currentRoute.type === "internal-marks" ? (
             <InternalMarksPage institutionId={institutionId} username={username} />
+          ) : currentRoute.type === "exam-schedule" ? (
+            <ExamSchedulePage />
           ) : currentRoute.type === "external-marks" ? (
             <ExternalMarksPage role={role} username={username} />
+          ) : currentRoute.type === "marksheet" ? (
+            <MarksheetPage role={role} />
           ) : currentRoute.type === "institution-approvals-portal" ? (
             <InstitutionPortal institutionId={institutionId} username={username} institutionRole={institutionRole} />
           ) : currentRoute.type === "academic-master" ? (
