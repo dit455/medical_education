@@ -4,17 +4,22 @@ The Department enters External Assessment marks directly. Unlike Internal
 Marks (Institution -> Approver queue) nothing goes through tbl_pending_changes:
 a Submit writes tbl_exam_schedule + tbl_student_marks straight away.
 
-Rows are keyed the same way as Internal Marks: tbl_student_marks.subject_id
-holds the course-subject mapping id the UI works with, exam_type_id = 2
-(External Assessment). Total / Pass marks are always read server-side from the
-subject's External division (tbl_subject_marks), never trusted from the client.
+Rows are selected by the course-subject mapping used by the UI and store the
+corresponding master subject ID in tbl_student_marks.subject_id. The
+exam_marks_id links the mark to that mapping's setup. Total / Pass marks are
+always read server-side from the subject's External division (tbl_subject_marks),
+never trusted from the client.
 """
 
 from flask import Blueprint, jsonify, request
 
 from db import get_connection
 from utils import actor_from_body
-from routes.student_reg import _find_or_create_exam_schedule, _normalize_exam_date
+from routes.student_reg import (
+    _find_or_create_exam_schedule,
+    _normalize_exam_date,
+    _resolve_subject_id,
+)
 
 external_marks_bp = Blueprint("external_marks", __name__)
 
@@ -49,9 +54,10 @@ def get_external_marks():
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT student_marks_id, student_id, marks_obtain, total_marks
-            FROM tbl_student_marks
-            WHERE subject_id = %s AND exam_type_id = %s
+            SELECT sm.student_marks_id, sm.student_id, sm.marks_obtain, sm.total_marks
+            FROM tbl_student_marks sm
+            JOIN tbl_exam_marks_master em ON em.exam_marks_id = sm.exam_marks_id
+            WHERE em.course_subject_id = %s AND em.exam_type_id = %s
             """,
             (subject_id, exam_type_id),
         )
@@ -104,6 +110,7 @@ def create_external_marks():
         if division is None:
             cursor.close()
             return jsonify({"error": "No External Assessment marks are configured for this subject."}), 400
+        subject_id = _resolve_subject_id(cursor, body)
         max_marks = division[0]
         if scored is not None and scored > float(max_marks):
             cursor.close()
@@ -113,7 +120,10 @@ def create_external_marks():
         cursor.execute(
             """
             SELECT 1 FROM tbl_student_marks
-            WHERE student_id = %s AND subject_id = %s AND exam_type_id = %s
+            WHERE student_id = %s AND exam_marks_id = (
+                SELECT exam_marks_id FROM tbl_exam_marks_master
+                WHERE course_subject_id = %s AND exam_type_id = %s
+            )
             LIMIT 1
             """,
             (body["studentId"], body["subjectId"], EXTERNAL_ASSESSMENT_EXAM_TYPE_ID),
@@ -122,18 +132,21 @@ def create_external_marks():
             cursor.close()
             return jsonify({"error": "External marks are already submitted for this student."}), 409
 
-        _find_or_create_exam_schedule(cursor, {**body, "examDate": exam_date}, actor)
+        _find_or_create_exam_schedule(cursor, {**body, "examDate": exam_date}, actor, subject_id)
 
         cursor.execute(
             """
             SELECT exam_marks_id FROM tbl_exam_marks_master
-            WHERE course_id = %s AND subject_id = %s AND exam_type_id = %s
+            WHERE course_subject_id = %s AND exam_type_id = %s
             LIMIT 1
             """,
-            (body["courseId"], body["subjectId"], EXTERNAL_ASSESSMENT_EXAM_TYPE_ID),
+            (body["subjectId"], EXTERNAL_ASSESSMENT_EXAM_TYPE_ID),
         )
         setup = cursor.fetchone()
-        exam_marks_id = setup[0] if setup else None
+        if setup is None:
+            cursor.close()
+            return jsonify({"error": "No External Assessment marks are configured for this subject."}), 400
+        exam_marks_id = setup[0]
 
         cursor.execute(
             """
@@ -143,7 +156,7 @@ def create_external_marks():
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW(), 'Active', %s)
             """,
             (
-                body["studentId"], body["subjectId"], EXTERNAL_ASSESSMENT_EXAM_TYPE_ID,
+                body["studentId"], subject_id, EXTERNAL_ASSESSMENT_EXAM_TYPE_ID,
                 body.get("examCatId"), scored, max_marks, exam_date, actor, exam_marks_id,
             ),
         )

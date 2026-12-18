@@ -191,12 +191,32 @@ def _normalize_exam_date(value):
     return f"{year}-{first_month:02d}-01"
 
 
-def _find_or_create_exam_schedule(cursor, payload, actor):
+def _resolve_subject_id(cursor, payload):
+    """Resolve the UI's course-subject mapping ID to its master subject ID."""
+    cursor.execute(
+        """
+        SELECT subject_id FROM tbl_course_subject_map
+        WHERE course_subject_id = %s AND course_id = %s AND year_id = %s AND sem_id = %s
+          AND COALESCE(status_, 1) <> 2
+        """,
+        (
+            payload.get("subjectId"), payload.get("courseId"), payload.get("yearId"),
+            payload.get("semId"),
+        ),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        raise ValueError("The selected subject is not configured for this course, year, and semester.")
+    return row[0]
+
+
+def _find_or_create_exam_schedule(cursor, payload, actor, subject_id=None):
     """Reuses an existing schedule row for this exact
     course/subject/year/sem/session/category/date combination, or creates
     one - so repeated marks entry for the same exam doesn't spawn duplicate
     schedule rows."""
     payload = {**payload, "examDate": _normalize_exam_date(payload.get("examDate"))}
+    subject_id = subject_id if subject_id is not None else _resolve_subject_id(cursor, payload)
     cursor.execute(
         """
         SELECT exam_sch_id FROM tbl_exam_schedule
@@ -204,7 +224,7 @@ def _find_or_create_exam_schedule(cursor, payload, actor):
           AND exam_session_id <=> %s AND exam_cat_id <=> %s AND exam_date <=> %s
         """,
         (
-            payload.get("courseId"), payload.get("subjectId"), payload.get("yearId"),
+            payload.get("courseId"), subject_id, payload.get("yearId"),
             payload.get("semId"), payload.get("examSessionId"), payload.get("examCatId"),
             payload.get("examDate"),
         ),
@@ -221,7 +241,7 @@ def _find_or_create_exam_schedule(cursor, payload, actor):
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW(), 'Active')
         """,
         (
-            payload.get("courseId"), payload.get("subjectId"), payload.get("yearId"),
+            payload.get("courseId"), subject_id, payload.get("yearId"),
             payload.get("semId"), payload.get("examDate"), payload.get("examSessionId"),
             payload.get("examCatId"), actor,
         ),
@@ -236,16 +256,17 @@ def apply_create_internal_marks(cursor, payload, actor="system"):
     of what the caller sends, so External/Theory can never be written
     through this path."""
     payload = {**payload, "examDate": _normalize_exam_date(payload.get("examDate"))}
-    _find_or_create_exam_schedule(cursor, payload, actor)
+    subject_id = _resolve_subject_id(cursor, payload)
+    _find_or_create_exam_schedule(cursor, payload, actor, subject_id)
 
     # Link the student's scored marks to the subject's max / pass marks setup.
     cursor.execute(
         """
         SELECT exam_marks_id FROM tbl_exam_marks_master
-        WHERE course_id = %s AND subject_id = %s AND exam_type_id = %s
+        WHERE course_subject_id = %s AND exam_type_id = %s
         LIMIT 1
         """,
-        (payload.get("courseId"), payload.get("subjectId"), INTERNAL_ASSESSMENT_EXAM_TYPE_ID),
+        (payload.get("subjectId"), INTERNAL_ASSESSMENT_EXAM_TYPE_ID),
     )
     setup = cursor.fetchone()
     exam_marks_id = setup[0] if setup else None
@@ -258,7 +279,7 @@ def apply_create_internal_marks(cursor, payload, actor="system"):
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW(), 'Active', %s)
         """,
         (
-            payload.get("studentId"), payload.get("subjectId"),
+            payload.get("studentId"), subject_id,
             INTERNAL_ASSESSMENT_EXAM_TYPE_ID, payload.get("examCatId"),
             payload.get("scoredMarks"), payload.get("totalMarks"),
             payload.get("examDate"), actor, exam_marks_id,
