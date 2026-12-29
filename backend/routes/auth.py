@@ -81,13 +81,16 @@ def login():
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT u.id, u.username, u.department, u.role, u.inst_id, u.password, u.must_change_password, u.institution_role, m.inst_name FROM users u LEFT JOIN tbl_inst_master m ON m.inst_id = u.inst_id WHERE u.username = %s",
+            "SELECT u.id, u.username, u.department, u.role, u.inst_id, u.password, u.must_change_password, u.institution_role, m.inst_name, m.status_ FROM users u LEFT JOIN tbl_inst_master m ON m.inst_id = u.inst_id WHERE u.username = %s",
             (username,),
         )
         row = cursor.fetchone()
         cursor.close()
         if row is None or not row[5] or not check_password_hash(row[5], password):
             return jsonify({"error": "Invalid username or password"}), 401
+        # a deleted institution (status_ = 2) stays in the database, but its logins stop working
+        if row[3] == "Institution" and row[9] == 2:
+            return jsonify({"error": "This institution has been deleted. Login is disabled."}), 403
         return jsonify(_user_row_to_dict((row[0], row[1], row[2], row[3], row[4], row[6], row[7], row[8])))
     finally:
         conn.close()
@@ -138,7 +141,7 @@ def forgot_password():
             SELECT u.id, u.institution_role, m.inst_name, m.inst_email
             FROM users u
             JOIN tbl_inst_master m ON m.inst_id = u.inst_id
-            WHERE u.username = %s AND u.role = 'Institution'
+            WHERE u.username = %s AND u.role = 'Institution' AND COALESCE(m.status_, 1) <> 2
             """,
             (username,),
         )

@@ -11,6 +11,7 @@ from flask import Blueprint, jsonify, request
 from db import get_connection
 from utils import actor_from_body
 from credentials import institution_initials
+from year_rules import year_ids_for
 from mailer import send_otp_email
 from routes.institutions import OTP_TABLE_SQL, verify_institution_otp
 from werkzeug.security import generate_password_hash
@@ -44,7 +45,7 @@ student_reg_bp = Blueprint("student_reg", __name__)
 INTERNAL_ASSESSMENT_EXAM_TYPE_ID = 1  # tbl_exam_type_master: 1 = Internal Assessment
 
 
-def _student_row_to_dict(row):
+def _student_row_to_dict(row, current_year_id=None):
     (student_id, reg_no, name, dob, admission_year, father, address, email, mobile,
     gender, photo, region_id, status_, course_id, year_id, inst_id) = row
     return {
@@ -62,9 +63,16 @@ def _student_row_to_dict(row):
         "regionId": region_id,
         "status": status_,
         "courseId": course_id,
-        "yearId": year_id,
+        # the Year he is in now = next Year after both semesters of a Year are completed (see year_rules.py)
+        "yearId": current_year_id if current_year_id is not None else year_id,
         "institutionId": inst_id,
     }
+
+
+def _student_dicts(cursor, rows):
+    """Student dicts whose yearId is the Year the student is in now."""
+    years = year_ids_for(cursor, [(r[0], r[13], r[14]) for r in rows])
+    return [_student_row_to_dict(r, years.get(r[0])) for r in rows]
 
 
 STUDENT_SELECT_SQL = """
@@ -156,7 +164,7 @@ def apply_create_student_registration(cursor, institution_id, payload, actor="sy
     )
 
     cursor.execute(STUDENT_SELECT_SQL + " WHERE d.student_id = %s", (student_id,))
-    return _student_row_to_dict(cursor.fetchone())
+    return _student_dicts(cursor, [cursor.fetchone()])[0]
 
 
 
@@ -272,8 +280,17 @@ def apply_create_internal_marks(cursor, payload, actor="system"):
     exam_marks_id = setup[0] if setup else None
 
     # replace the blank row created by Excel upload (one row per student + subject + exam)
+    # a rewrite keeps the earlier marks (only the blank row goes), so old and new are both on record
+    # decided here too (not only by the screen's flag): was this student added by Reg No for this exam?
+    rewrite = bool(payload.get("isRewrite"))
+    cursor.execute("SHOW TABLES LIKE 'tbl_exam_added_student'")
+    if cursor.fetchone():
+        cursor.execute("SELECT 1 FROM tbl_exam_added_student WHERE student_id=%s AND subject_id=%s AND exam_date=%s LIMIT 1",
+                       (payload.get("studentId"), payload.get("subjectId"), payload.get("examDate")))
+        rewrite = bool(cursor.fetchone()) or rewrite
+    keep_old = " AND total_marks IS NULL" if rewrite else ""
     cursor.execute(
-        "DELETE FROM tbl_student_marks WHERE student_id = %s AND subject_id = %s AND exam_type_id = %s AND exam_date = %s",
+        "DELETE FROM tbl_student_marks WHERE student_id = %s AND subject_id = %s AND exam_type_id = %s AND exam_date = %s" + keep_old,
         (payload.get("studentId"), payload.get("subjectId"), INTERNAL_ASSESSMENT_EXAM_TYPE_ID, payload.get("examDate")),
     )
 
@@ -313,8 +330,9 @@ def get_students_for_institution(institution_id):
         cursor = conn.cursor()
         cursor.execute(STUDENT_SELECT_SQL + " WHERE e.inst_id = %s", (institution_id,))
         rows = cursor.fetchall()
+        out = _student_dicts(cursor, rows)
         cursor.close()
-        return jsonify([_student_row_to_dict(r) for r in rows])
+        return jsonify(out)
     finally:
         conn.close()
 
@@ -326,8 +344,9 @@ def get_all_students():
         cursor = conn.cursor()
         cursor.execute(STUDENT_SELECT_SQL)
         rows = cursor.fetchall()
+        out = _student_dicts(cursor, rows)
         cursor.close()
-        return jsonify([_student_row_to_dict(r) for r in rows])
+        return jsonify(out)
     finally:
         conn.close()
 
@@ -517,7 +536,7 @@ def apply_update_student_registration(cursor, student_id, payload, actor="system
     row = cursor.fetchone()
     if row is None:
         raise ValueError("student not found")
-    return _student_row_to_dict(row)
+    return _student_dicts(cursor, [row])[0]
 
 
 @student_reg_bp.route("/api/students/<int:student_id>", methods=["PUT"])
