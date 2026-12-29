@@ -450,7 +450,10 @@ export const uploadMarksStudents = (payload) => request("/external-marks/upload"
 export const undoUpload = (payload) => request("/external-marks/undo-upload", { method: "POST", body: JSON.stringify(payload) });
 export const removeUnsubmitted = (payload) => request("/external-marks/remove-unsubmitted", { method: "POST", body: JSON.stringify(payload) });
 export const getArrears = (regNo) => request(`/external-marks/arrears?regNo=${encodeURIComponent(regNo)}`);
+export const getArrearStudent = (params) => request(`/external-marks/arrear-student?${new URLSearchParams(params).toString()}`);
+export const getArrearStudents = (params) => request(`/external-marks/arrear-students?${new URLSearchParams(params).toString()}`);
 export const getArrearList = () => request("/external-marks/arrear-list");
 export const submitArrear = (payload) => request("/external-marks/arrear", { method: "POST", body: JSON.stringify(payload) });
 export const getMarkUpdates = (items) => request("/external-marks/updates", { method: "POST", body: JSON.stringify({ items }) });
 export const mapFromMaster = (payload) => request("/external-marks/map-master", { method: "POST", body: JSON.stringify(payload) });
+export const addExamStudent = (payload) => request("/external-marks/add-student", { method: "POST", body: JSON.stringify(payload) });

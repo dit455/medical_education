@@ -1,12 +1,13 @@
 import * as XLSX from "xlsx";
 import { useState, useEffect, useMemo } from "react";
-import { CircleCheck, Search, X } from "lucide-react";
+import { CircleCheck, Plus, X } from "lucide-react";
 import * as api from "../api.js";
 import { useMarkUpdates, updatedInternalText, ResultText } from "../components/MarkUpdates.jsx";
 import AlertDialog from "../components/AlertDialog.jsx";
 import ConfirmDialog from "../components/ConfirmDialog.jsx";
 import { passOrFail, formatDate } from "../utils.js";
 import MyRequestsTable from "../components/MyRequestsTable.jsx";
+import ArrearEntry from "./ArrearEntry.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
 
 // Internal Marks Management (Institution -> Creator)
@@ -56,8 +57,12 @@ export default function InternalMarksPage({ institutionId, username }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [loadedKey, setLoadedKey] = useState("");
-  const [searchText, setSearchText] = useState(""); // typed Reg No
-  const [searchReg, setSearchReg] = useState(""); // Reg No applied when Search is clicked
+  const [masterIds, setMasterIds] = useState([]); // students of exactly this selection + students added to rewrite
+  const [examType, setExamType] = useState("Regular"); // Regular | Arrear
+  const [regAdd, setRegAdd] = useState(""); // Regular: Reg No typed for Add
+  const [extraStudents, setExtraStudents] = useState([]); // failed / absent students added to this exam
+  const [addedIds, setAddedIds] = useState([]); // rewrite students returned by Upload from Master
+  const [addSlot, setAddSlot] = useState(null); // place inside Exam Details for the arrear Reg No + Add row
   const [confirm, setConfirm] = useState(null);
 
   function refreshSaved() {
@@ -217,11 +222,10 @@ export default function InternalMarksPage({ institutionId, username }) {
   const selectionKey = JSON.stringify([schedule.courseId, schedule.subjectId, schedule.yearId, schedule.semId, examDateLabel, schedule.admissionYear]);
   const loaded = loadedKey === selectionKey;
   const yearStudents = useMemo(
-    () => courseStudents.filter((s) =>
-      String(s.yearId) === String(schedule.yearId) &&
-      String(s.admissionYear || "").slice(0, 4) === String(schedule.admissionYear) &&
-      loaded && (saved[String(s.id)] || lockedForSubject[String(s.id)])),
-    [courseStudents, schedule.yearId, schedule.admissionYear, saved, lockedForSubject, loaded],
+    // a student is listed because he has a record for THIS subject + exam (a student who has moved to
+    // the next Year after completing two semesters, or who was added to rewrite, is still listed)
+    () => courseStudents.filter((s) => loaded && masterIds.includes(String(s.id))),
+    [courseStudents, masterIds, loaded],
   );
 
   // Subjects offered in the chosen Year + Semester (from the Course-Subject mapping).
@@ -244,16 +248,26 @@ export default function InternalMarksPage({ institutionId, username }) {
   }, [visibleSubjects]);
 
   // Every student stays in the table; a submitted one is shown locked (Submit disabled).
-  // after Search only the student of that Reg No is shown; after Upload from Master all students are
   const shownStudents = useMemo(
-    () => (searchReg.trim()
-      ? yearStudents.filter((s) => String(s.registerNo || "").trim().toLowerCase() === searchReg.trim().toLowerCase())
-      : yearStudents),
-    [yearStudents, searchReg],
+    () => [...yearStudents, ...extraStudents.filter((x) => !yearStudents.some((y) => String(y.id) === String(x.id)))],
+    [yearStudents, extraStudents],
   );
+
+  // Students added by Reg No are writing again, so they get an empty Internal Marks field
+  const rewriteIds = new Set([...(loaded ? addedIds : []), ...extraStudents.map((x) => String(x.id))]);
 
   // a student is locked once requested, or once marks are already saved
   function lockFor(sid) {
+    if (rewriteIds.has(sid)) {
+      // old marks do not lock a rewrite; only a request already sent for the rewrite does
+      const c = myRequests.find((r) => {
+        const p = r.payload || {};
+        return r.status !== "Rejected" && p.isRewrite && String(p.studentId) === sid &&
+          String(p.subjectId) === String(schedule.subjectId) && String(p.semId) === String(schedule.semId) &&
+          String(p.examDate || "").trim() === examDateLabel;
+      });
+      return c ? { status: c.status, scoredMarks: c.payload.scoredMarks, isAbsent: !!c.payload.isAbsent } : null;
+    }
     const requested = lockedForSubject[sid] || optimisticLocks[rowKey(schedule.subjectId, sid)];
     if (requested) return requested;
     const m = saved[sid];
@@ -312,6 +326,7 @@ export default function InternalMarksPage({ institutionId, username }) {
             passMarks: passMarks != null ? Number(passMarks) : null,
             result: absent ? "Absent" : passOrFail(scored, passMarks),
             isAbsent: absent,
+            ...(rewriteIds.has(String(student.id)) ? { isRewrite: true } : {}),
           },
         });
         done += 1;
@@ -326,12 +341,12 @@ export default function InternalMarksPage({ institutionId, username }) {
     } });
   }
 
-  // loads students of this selection into the table: all of them, or only the one Reg No (Search)
-  async function loadStudents(regNo) {
-    if (!examReady()) return false;
+  // Upload from Master -> every student of this selection
+  async function uploadFromMaster() {
+    if (!examReady()) return;
     setBusy(true);
     try {
-      await api.mapFromMaster({
+      const res = await api.mapFromMaster({
         actor: username,
         instId: Number(institutionId),
         courseId: Number(schedule.courseId),
@@ -340,32 +355,44 @@ export default function InternalMarksPage({ institutionId, username }) {
         semId: Number(schedule.semId),
         examDate: examDateLabel,
         admissionYear: String(schedule.admissionYear),
-        ...(regNo ? { regNo } : {}),
       });
+      setMasterIds([...(res.studentIds || []), ...(res.addedIds || [])].map(String));
+      setAddedIds((res.addedIds || []).map(String));
       setLoadedKey(selectionKey);
       refreshSaved();
-      return true;
     } catch (err) {
       setError(err.message);
-      return false;
     } finally {
       setBusy(false);
     }
   }
 
-  // Upload from Master -> every student of this selection
-  async function uploadFromMaster() {
-    if (await loadStudents()) {
-      setSearchReg("");
-      setSearchText("");
-    }
-  }
+  // the added students belong to one subject + exam, so they are cleared when the selection changes
+  useEffect(() => { setExtraStudents([]); setAddedIds([]); setRegAdd(""); }, [selectionKey]);
 
-  // Search -> only the student of that Reg No
-  async function searchStudent() {
-    const q = searchText.trim();
-    if (!q) { setError("Enter the Reg No to search."); return; }
-    if (await loadStudents(q)) setSearchReg(q);
+  // Regular: a student who failed / was absent can be added to rewrite this exam
+  async function addFailedStudent() {
+    const reg = regAdd.trim();
+    if (!examReady()) return;
+    if (!reg) return setError("Enter the Reg No.");
+    if (shownStudents.some((x) => rewriteIds.has(String(x.id)) && String(x.registerNo).toLowerCase() === reg.toLowerCase())) return setError("This student is already in the table.");
+    setBusy(true);
+    try {
+      const st = await api.getArrearStudent({
+        regNo: reg, instId: institutionId, courseId: schedule.courseId,
+        subjectId: schedule.subjectId, admissionYear: schedule.admissionYear,
+      });
+      await api.addExamStudent({
+        actor: username, studentId: st.studentId, courseId: Number(schedule.courseId),
+        subjectId: Number(schedule.subjectId), examDate: examDateLabel,
+      });
+      setExtraStudents((p) => [...p, { id: st.studentId, registerNo: st.regNo, name: st.name, yearId: schedule.yearId, admissionYear: schedule.admissionYear }]);
+      setRegAdd("");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   const segBtn = (active, danger) => ({
@@ -476,14 +503,33 @@ export default function InternalMarksPage({ institutionId, username }) {
               />
               {fieldError("admissionYear")}
             </label>
+
+            <label>
+              <span>Exam Type</span>
+              <select value={examType} onChange={(e) => setExamType(e.target.value)}>
+                <option>Regular</option>
+                <option>Arrear</option>
+              </select>
+            </label>
           </div>
 
-          <div className="form-grid" style={{ gridTemplateColumns: "minmax(180px, 300px) auto", justifyContent: "start", alignItems: "end", marginTop: 16 }}>
-            <label><span>Reg No *</span><input value={searchText} placeholder="Enter student Reg No" onChange={(e) => { setSearchText(e.target.value); if (!e.target.value.trim()) setSearchReg(""); }} /></label>
-            <button type="button" className="primary-btn" style={{ width: "auto", minHeight: 44, padding: "0 28px" }} disabled={busy} onClick={searchStudent}><Search size={18} /> Search</button>
-          </div>
+          {/* Arrear: the Reg No + Search row is drawn here by ArrearEntry */}
+          {examType === "Regular" && (
+            <div className="form-grid" style={{ gridTemplateColumns: "minmax(180px, 300px) auto", justifyContent: "start", alignItems: "end", marginTop: 16 }}>
+              <label>
+                <span>Reg No *</span>
+                <input value={regAdd} placeholder="Enter failed / absent student Reg No" onChange={(e) => setRegAdd(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addFailedStudent()} />
+              </label>
+              <button type="button" className="primary-btn" style={{ width: "auto", minHeight: 44, padding: "0 28px" }} disabled={busy} onClick={addFailedStudent}>
+                <Plus size={18} /> Add
+              </button>
+            </div>
+          )}
+          <div ref={setAddSlot} />
         </section>
 
+        {examType === "Regular" && (
+          <>
         {/* ===== Students table ===== */}
         <section className="data-table-card" style={{ width: "100%" }}>
           <div className="data-table-heading"><div><h3>Student Marks</h3></div></div>
@@ -528,11 +574,9 @@ export default function InternalMarksPage({ institutionId, username }) {
                         <td colSpan={10} className="empty-state">
                           <div className="table-empty">
                             <span>
-                              {searchReg.trim()
-                                ? `No student found with Reg No ${searchReg.trim()}.`
-                                : yearStudents.length > 0
-                                  ? "No students to show."
-                                  : "No students loaded. Click Upload from Master or search a Reg No."}
+                              {yearStudents.length > 0
+                                ? "No students to show."
+                                : "No students loaded. Click Upload from Master."}
                             </span>
                           </div>
                         </td>
@@ -576,7 +620,13 @@ export default function InternalMarksPage({ institutionId, username }) {
                             <td data-label="Total Marks">{totalMarks ?? "-"}</td>
                             <td data-label="Pass Marks">{passMarks ?? "-"}</td>
                             <td data-label="Status">{lockFor(String(student.id))?.status || "Not submitted"}</td>
-                            <td data-label="Updated Internal">{updatedInternalText(updates[`${sid}-${schedule.subjectId}`])}</td><td data-label="Result"><ResultText value={updates[`${sid}-${schedule.subjectId}`]?.internalResult} /></td>
+                            {/* a rewrite student starts fresh: old marks / result are hidden until the new marks are approved */}
+                            <td data-label="Updated Internal">{rewriteIds.has(sid) && locked?.status !== "Approved" ? "-" : updatedInternalText(updates[`${sid}-${schedule.subjectId}`])}</td>
+                            {/* Result follows the mark typed / submitted; after approval the latest saved result is used */}
+                            <td data-label="Result"><ResultText value={
+                              (locked && (!rewriteIds.has(sid) || locked.status === "Approved") && updates[`${sid}-${schedule.subjectId}`]?.internalResult)
+                              || (absent ? "Fail" : rowResult)
+                            } /></td>
                           </tr>
                         );
                       })
@@ -593,25 +643,40 @@ export default function InternalMarksPage({ institutionId, username }) {
             </>
           )}
         </section>
+          </>
+        )}
+        {examType === "Arrear" && (
+          <ArrearEntry
+            instId={institutionId}
+            courseId={schedule.courseId}
+            subjectId={schedule.subjectId}
+            admissionYear={schedule.admissionYear}
+            ready={scheduleValid}
+            onNotReady={examReady}
+            addSlot={addSlot}
+          />
+        )}
       </div>
 
       {/* ===== My Requests ===== */}
-      <MyRequestsTable
-        changes={myRequests}
-        students={students}
-        courseNameFor={courseNameFor}
-        subjectNameFor={subjectNameForAny}
-        onView={setViewingRequest}
-        onEdit={setEditingRequest}
-        onDelete={async (change) => {
-          try {
-            await api.deletePendingChange(change.id);
-            refreshMyRequests();
-          } catch (err) {
-            alert(err.message || "Could not delete this request.");
-          }
-        }}
-      />
+      {examType === "Regular" && (
+        <MyRequestsTable
+          changes={myRequests}
+          students={students}
+          courseNameFor={courseNameFor}
+          subjectNameFor={subjectNameForAny}
+          onView={setViewingRequest}
+          onEdit={setEditingRequest}
+          onDelete={async (change) => {
+            try {
+              await api.deletePendingChange(change.id);
+              refreshMyRequests();
+            } catch (err) {
+              alert(err.message || "Could not delete this request.");
+            }
+          }}
+        />
+      )}
 
       {viewingRequest && (
         <div className="modal-backdrop" role="presentation">

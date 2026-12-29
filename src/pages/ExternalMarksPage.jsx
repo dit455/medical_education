@@ -1,6 +1,4 @@
 import { useState, useEffect, useMemo } from "react";
-import ArrearMarks from "./ArrearMarks.jsx";
-import ArrearList from "./ArrearList.jsx";
 import * as XLSX from "xlsx";
 import { Search } from "lucide-react";
 import * as api from "../api.js";
@@ -32,7 +30,7 @@ const EMPTY = {
   exam: "",
 };
 
-function RegularExternalMarks({ role, username, examType, onExamType }) {
+export default function ExternalMarksPage({ role, username }) {
   const [institutions, setInstitutions] = useState([]);
   const [courses, setCourses] = useState([]);
   const [subjects, setSubjects] = useState([]);
@@ -55,9 +53,9 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
   const [submitted, setSubmitted] = useState({}); // studentId -> { scoredMarks, isAbsent }
   const [internalSubmitted, setInternalSubmitted] = useState({});
 
-  const [searchReg, setSearchReg] = useState(""); // applied only when the Search button is clicked
-  const [searchText, setSearchText] = useState(""); // what is typed in the box
+  const [tableSearch, setTableSearch] = useState(""); // live search in the Student Marks table (name or reg no)
   const [loadedKey, setLoadedKey] = useState("");
+  const [masterIds, setMasterIds] = useState([]); // students of exactly this selection + students added to rewrite
 
   const setField = (key, value) => setForm((p) => ({ ...p, [key]: value }));
   const markTouched = (key) => setTouched((p) => ({ ...p, [key]: true }));
@@ -77,8 +75,7 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
     setCourses([]);
     setStudents([]);
     setSubjects([]);
-    setSearchReg("");
-    setSearchText("");
+    setTableSearch("");
     if (!form.instId) return;
     api.getCourses(form.instId).then(setCourses).catch(() => setCourses([]));
     api.getInstitutionStudents(form.instId).then(setStudents).catch(() => setStudents([]));
@@ -125,7 +122,7 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
     if (!form.subjectId || !form.exam) return;
     const toMap = (list) => {
       const map = {};
-      list.forEach((r) => { map[String(r.studentId)] = { scoredMarks: r.scoredMarks, isAbsent: r.isAbsent }; });
+      list.forEach((r) => { map[String(r.studentId)] = { scoredMarks: r.scoredMarks, isAbsent: r.isAbsent, totalMarks: r.totalMarks, reopened: r.reopened }; });
       return map;
     };
     api.getExternalMarks({ subjectId: form.subjectId, examDate: form.exam }).then((l) => setSubmitted(toMap(l))).catch(() => setSubmitted({}));
@@ -167,17 +164,23 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
   const loaded = loadedKey === selectionKey;
   const shownStudents = useMemo(
     () => students.filter((s) =>
-      String(s.courseId) === String(form.courseId) && String(s.yearId) === String(form.yearId) &&
-      loaded && (submitted[String(s.id)] || internalSubmitted[String(s.id)])),
-    [students, form.courseId, form.yearId, submitted, internalSubmitted, loaded],
+      // a student is listed because he has a record for THIS subject + exam (so a failed student who
+      // is now in a later year, and was added in Internal Marks Management, is listed too)
+      String(s.courseId) === String(form.courseId) && loaded && masterIds.includes(String(s.id))),
+    [students, form.courseId, masterIds, loaded],
   );
-  const pending = shownStudents.filter((s) => !submitted[String(s.id)]);
+  // External can be entered only after the Internal marks are approved (a blank row has no total)
+  const waitingInternal = (sid) => !!internalDivision && internalSubmitted[sid]?.totalMarks == null;
+  // saved External marks lock the row, unless the student has rewritten the Internal since
+  const lockedMarks = (sid) => (submitted[sid]?.reopened ? null : submitted[sid]);
+  const pending = shownStudents.filter((s) => !lockedMarks(String(s.id)) && !waitingInternal(String(s.id)));
   const tableStudents = shownStudents.filter((s) => {
-    const q = searchReg.trim().toLowerCase();
-    return !q || String(s.registerNo || "").trim().toLowerCase() === q;
+    const q = tableSearch.trim().toLowerCase();
+    return !q || `${s.registerNo || ""} ${s.name || ""}`.toLowerCase().includes(q);
   });
   const updates = useMarkUpdates(
-    form.subjectId && form.exam ? shownStudents.map((s) => ({ studentId: s.id, subjectId: Number(form.subjectId), examDate: form.exam })) : [],
+    form.subjectId && form.exam ? shownStudents.map((s) => ({ studentId: s.id, subjectId: Number(form.subjectId), examDate: form.exam,
+      v: `${internalSubmitted[String(s.id)]?.scoredMarks}-${submitted[String(s.id)]?.scoredMarks}-${submitted[String(s.id)]?.reopened}` })) : [],
   );
   const internalValue = (sid) => rowInternal[sid] ?? internalSubmitted[sid]?.scoredMarks ?? "";
 
@@ -204,23 +207,28 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
   async function handleSubmitAll() {
     const base = examPayload();
     if (!base) return;
-    const rows = pending.map((s) => {
-      const sid = String(s.id);
-      return {
-        studentId: s.id,
-        registerNo: s.registerNo,
-        scoredMarks: rowScored[sid] ?? "",
-        isAbsent: !!rowAbsent[sid],
-      };
-    });
-    const empty = rows.filter((r) => !r.isAbsent && r.scoredMarks === "");
-    if (empty.length) return setError(`Enter external marks or mark Absent for: ${empty.map((r) => r.registerNo).join(", ")}`);
-    setConfirm({ title: "Submit marks?", message: `Submit marks for ${rows.length} students? They cannot be changed afterwards.`, label: "Submit", onConfirm: async () => {
+    // Only the students whose marks were entered (or who are marked Absent) are submitted.
+    // The others stay Pending and can be submitted later - one student is enough.
+    const rows = pending
+      .map((s) => {
+        const sid = String(s.id);
+        return {
+          studentId: s.id,
+          registerNo: s.registerNo,
+          scoredMarks: rowScored[sid] ?? "",
+          isAbsent: !!rowAbsent[sid],
+        };
+      })
+      .filter((r) => r.isAbsent || r.scoredMarks !== "");
+    if (!rows.length) return setError("Enter the external marks (or mark Absent) for at least one student.");
+    const left = pending.length - rows.length;
+    const plural = (n) => `${n} student${n === 1 ? "" : "s"}`;
+    setConfirm({ title: "Submit marks?", message: `Submit marks for ${plural(rows.length)}? They cannot be changed afterwards.${left ? ` ${plural(left)} without marks will stay Pending.` : ""}`, label: "Submit", onConfirm: async () => {
     setConfirm(null);
     setBusy(true);
     try {
       await api.submitAllMarks({ ...base, rows });
-      setNotice(`Marks submitted for ${rows.length} students.`);
+      setNotice(`Marks submitted for ${plural(rows.length)}.${left ? ` ${plural(left)} still pending.` : ""}`);
       refreshSubmitted();
     } catch (err) {
       setError(err.message);
@@ -230,37 +238,29 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
     } });
   }
 
-  // loads students of this selection into the table: all of them, or only the one Reg No (Search)
-  async function loadStudents(regNo) {
+  // Upload from Master -> every student of this selection
+  async function uploadFromMaster() {
     const base = examPayload();
-    if (!base) return false;
+    if (!base) return;
     setBusy(true);
     try {
-      await api.mapFromMaster(regNo ? { ...base, regNo } : base);
+      const res = await api.mapFromMaster(base);
+      setMasterIds([...(res.studentIds || []), ...(res.addedIds || [])].map(String));
       setLoadedKey(selectionKey);
+      setTableSearch("");
       refreshSubmitted();
-      return true;
+      // say why other students of this course are not in the selected Year (not promoted yet)
+      const where = yearName || "this year";
+      if (res.noSetup) {
+        setError(`${where} has no subject with External marks set up, so students cannot move into it. Set the External Max / Pass marks of its subjects in Course-Subject Mapping.`);
+      } else if (res.waiting?.length) {
+        setError(`Not in ${where} yet, because the earlier year is not finished: ${res.waiting.map((w) => `${w.regNo} ${w.name} (Year ${w.year} - External marks needed for ${w.missing.join(", ")})`).join("; ")}.`);
+      }
     } catch (err) {
       setError(err.message);
-      return false;
     } finally {
       setBusy(false);
     }
-  }
-
-  // Upload from Master -> every student of this selection
-  async function uploadFromMaster() {
-    if (await loadStudents()) {
-      setSearchReg("");
-      setSearchText("");
-    }
-  }
-
-  // Search -> only the student of that Reg No
-  async function searchStudent() {
-    const q = searchText.trim();
-    if (!q) { setError("Enter the Reg No to search."); return; }
-    if (await loadStudents(q)) setSearchReg(q);
   }
 
   const segBtn = (active, danger) => ({
@@ -372,19 +372,6 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
               </select>
               {fieldError("exam")}
             </label>
-
-            <label>
-              <span>Exam Type</span>
-              <select value={examType} onChange={(e) => onExamType(e.target.value)}>
-                <option>Regular</option>
-                <option>Arrear</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="form-grid" style={{ gridTemplateColumns: "minmax(180px, 300px) auto", justifyContent: "start", alignItems: "end", marginTop: 16 }}>
-            <label><span>Reg No *</span><input value={searchText} placeholder="Enter student Reg No" onChange={(e) => { setSearchText(e.target.value); if (!e.target.value.trim()) setSearchReg(""); }} /></label>
-            <button type="button" className="primary-btn" style={{ width: "auto", minHeight: 44, padding: "0 28px" }} onClick={searchStudent}><Search size={18} /> Search</button>
           </div>
         </section>
 
@@ -423,6 +410,12 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
 
               {loaded && (
                 <>
+                  <div className="table-toolbar" style={{ marginBottom: 12 }}>
+                    <label className="search-box small">
+                      <Search size={24} />
+                      <input value={tableSearch} placeholder="Search by Reg No or name" onChange={(e) => setTableSearch(e.target.value)} />
+                    </label>
+                  </div>
                   <div className="table-wrap data-table-scroll">
                     <table>
                       <thead>
@@ -443,16 +436,21 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
                           <tr>
                             <td colSpan={15} className="empty-state">
                               <div className="table-empty">
-                                <span>{searchReg.trim() ? `No student found with Reg No ${searchReg.trim()}.` : "No students found for this selection."}</span>
+                                <span>{tableSearch.trim() ? "No student matches your search." : "No students found for this selection."}</span>
                               </div>
                             </td>
                           </tr>
                         ) : (
                           tableStudents.map((student, i) => {
                             const sid = String(student.id);
-                            const locked = submitted[sid];
-                            const absent = locked ? locked.isAbsent : !!rowAbsent[sid];
-                            const scored = locked ? (locked.scoredMarks ?? "") : (rowScored[sid] ?? "");
+                            const locked = lockedMarks(sid);
+                            const previous = submitted[sid]?.reopened ? (submitted[sid].scoredMarks ?? "Absent") : null;
+                            const waiting = !locked && waitingInternal(sid);
+                            // after a rewrite, this column keeps the first mark; the new one is under Updated External
+                            const u = updates[`${sid}-${form.subjectId}`];
+                            const rewritten = !!locked && (u?.updatedExternal != null || !!u?.updatedExternalAbsent);
+                            const absent = rewritten ? u.originalExternal == null : locked ? locked.isAbsent : !!rowAbsent[sid];
+                            const scored = rewritten ? (u.originalExternal ?? "") : locked ? (locked.scoredMarks ?? "") : (rowScored[sid] ?? "");
                             const exceeds = scored !== "" && totalMarks != null && Number(scored) > Number(totalMarks);
                             const result = !absent && scored !== "" && !exceeds ? passOrFail(scored, passMarks) : null;
                             return (
@@ -460,16 +458,16 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
                                 <td data-label="Sl.No">{i + 1}</td>
                                 <td data-label="Reg No">{student.registerNo}</td>
                                 <td data-label="Student Name">{student.name}</td>
-                                <td data-label="Internal Scored">{internalSubmitted[sid]?.scoredMarks ?? "-"}</td>
+                                <td data-label="Internal Scored">{updates[`${sid}-${form.subjectId}`]?.originalInternal ?? internalSubmitted[sid]?.scoredMarks ?? "-"}</td>
                                 <td data-label="Internal Max">{internalDivision?.maxMarks ?? "-"}</td>
                                 <td data-label="Internal Pass">{internalDivision?.passMarks ?? "-"}</td>
                                 <td data-label="Updated Internal">{updatedInternalText(updates[`${sid}-${form.subjectId}`])}</td>
                                 <td data-label="Internal Result"><ResultText value={updates[`${sid}-${form.subjectId}`]?.internalResult || passOrFail(internalSubmitted[sid]?.scoredMarks, internalDivision?.passMarks)} /></td>
                                 <td data-label="Attendance">
-                                  <div style={{ display: "inline-flex", borderRadius: 6, overflow: "hidden", opacity: locked ? 0.6 : 1 }}>
-                                    <button type="button" disabled={!!locked} style={segBtn(!absent, false)}
+                                  <div style={{ display: "inline-flex", borderRadius: 6, overflow: "hidden", opacity: locked || waiting ? 0.6 : 1 }}>
+                                    <button type="button" disabled={!!locked || waiting} style={segBtn(!absent, false)}
                                       onClick={() => setRowAbsent((p) => ({ ...p, [sid]: false }))}>Present</button>
-                                    <button type="button" disabled={!!locked} style={segBtn(absent, true)}
+                                    <button type="button" disabled={!!locked || waiting} style={segBtn(absent, true)}
                                       onClick={() => { setRowAbsent((p) => ({ ...p, [sid]: true })); setRowScored((p) => ({ ...p, [sid]: "" })); }}>Absent</button>
                                   </div>
                                 </td>
@@ -478,18 +476,19 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
                                     type="number" step="0.01" min="0" max={totalMarks ?? undefined}
                                     value={absent ? "" : scored}
                                     placeholder={absent ? "-" : ""}
-                                    disabled={absent || !!locked}
+                                    disabled={absent || !!locked || waiting}
                                     onChange={(e) => setRowScored((p) => ({ ...p, [sid]: e.target.value }))}
                                     onWheel={(e) => e.currentTarget.blur()}
                                     style={{ width: 110, minHeight: 38, ...(locked ? readonlyStyle : {}) }}
                                   />
+                                  {previous != null && <div style={{ color: "var(--muted)", fontSize: "0.72rem" }}>Previous: {previous}</div>}
                                   {exceeds && <div style={{ color: "#b00020", fontSize: "0.72rem" }}>Cannot exceed {totalMarks}</div>}
                                   {result && <div style={{ color: result === "Pass" ? "#1e7e34" : "#b00020", fontSize: "0.72rem", fontWeight: 700 }}>{result}</div>}
                                 </td>
                                 <td data-label="Total Marks">{totalMarks ?? "-"}</td>
                                 <td data-label="Pass Marks">{passMarks ?? "-"}</td>
-                                <td data-label="Status">{locked ? "Submitted" : "Pending"}</td>
-                                <td data-label="Updated External">{updatedExternalText(updates[`${sid}-${form.subjectId}`])}</td><td data-label="Result"><ResultText value={updates[`${sid}-${form.subjectId}`]?.externalResult} /></td>
+                                <td data-label="Status">{locked ? "Submitted" : waiting ? "Waiting for internal approval" : "Pending"}</td>
+                                <td data-label="Updated External">{updatedExternalText(updates[`${sid}-${form.subjectId}`])}</td><td data-label="Result"><ResultText value={locked ? updates[`${sid}-${form.subjectId}`]?.externalResult : (absent ? "Fail" : result)} /></td>
                               </tr>
                             );
                           })
@@ -518,18 +517,5 @@ function RegularExternalMarks({ role, username, examType, onExamType }) {
       {notice && <AlertDialog title="Done" message={notice} onClose={() => setNotice("")} />}
       {error && <AlertDialog message={error} onClose={() => setError("")} />}
     </section>
-  );
-}
-export default function ExternalMarksPage(props) {
-  const [mode, setMode] = useState("Regular");
-  const [reg, setReg] = useState("");
-  const enterArrear = (regNo) => { setReg(regNo); setMode("Arrear"); window.scrollTo({ top: 0 }); };
-  return mode === "Arrear" ? (
-    <section className="content-stack" style={{ width: "100%", maxWidth: "none", padding: "0 32px" }}>
-      <div className="page-heading"><div><h2>External Marks Management</h2></div></div>
-      <ArrearMarks key={reg} initialReg={reg} username={props.username} examType={mode} onExamType={(m) => { setReg(""); setMode(m); }} />
-    </section>
-  ) : (
-    <RegularExternalMarks {...props} examType={mode} onExamType={setMode} />
   );
 }

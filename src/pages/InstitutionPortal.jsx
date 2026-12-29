@@ -99,13 +99,15 @@ const PAYLOAD_LABELS = {
   courseId: "Course", subjectId: "Subject", admissionYear: "Admission Year",
   yearId: "Year", semId: "Semester", examDate: "Exam Date", studentId: "Student",
   isAbsent: "Attendance", scoredMarks: "Scored Marks", totalMarks: "Total Marks",
-  passMarks: "Pass Marks",
+  passMarks: "Pass Marks", externalMarks: "External Marks", externalTotal: "External Total",
+  externalPass: "External Pass Marks",
 };
 // Only these fields appear in the approver's View modal, in this order.
 // Exam Category, Exam Session and Result are intentionally left out.
 const REVIEW_VIEW_ORDER = [
   "courseId", "subjectId", "admissionYear", "yearId", "semId", "examDate",
   "studentId", "isAbsent", "scoredMarks", "totalMarks", "passMarks",
+  "externalMarks", "externalTotal", "externalPass",
 ]; 
     function toDMY(v) {
     // Accepts an ISO date like "2026-09-01" (optionally with time) and returns
@@ -757,7 +759,7 @@ const REVIEW_VIEW_ORDER = [
             <div className="preview-section-stack">
               <section className="preview-section">
                 <dl>
-                  {REVIEW_VIEW_ORDER.map((key) => {
+                  {REVIEW_VIEW_ORDER.filter((key) => !key.startsWith("external") || viewingReview.payload.isRewrite).map((key) => {
                     const value = key === "isAbsent" ? rowView(viewingReview).absent : viewingReview.payload[key];
                     return (
                       <div key={key}><dt>{PAYLOAD_LABELS[key]}</dt><dd>{renderPayloadValue(key, value)}</dd></div>
