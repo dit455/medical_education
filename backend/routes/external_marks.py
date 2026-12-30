@@ -614,14 +614,15 @@ def arrear_students():
             sql += " AND e.inst_id = %s"
             args.append(inst_id)
         cursor.execute(sql + " ORDER BY d.student_reg_no", tuple(args))
-        regs = [r[0] for r in cursor.fetchall()
-                if not admission_year or str(r[1] or "")[:4] == admission_year]
+        # every failed student of the course; the screen filters by Year of Admission and tells
+        # the user when failed students exist under another admission year
+        regs = [(r[0], str(r[1] or "")[:4]) for r in cursor.fetchall()]
         out = []
-        for reg_no in regs:
+        for reg_no, adm_year in regs:
             student, arrears = _arrears_for(cursor, reg_no)
             item = next((a for a in arrears if str(subject_id) in [str(x) for x in a["subjectIds"]]), None)
             if item:
-                out.append({"studentId": student[0], "regNo": reg_no, "name": student[1], **item})
+                out.append({"studentId": student[0], "regNo": reg_no, "name": student[1], "admissionYear": adm_year, **item})
         cursor.close()
         return jsonify(out)
     finally:

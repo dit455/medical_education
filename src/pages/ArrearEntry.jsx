@@ -33,7 +33,10 @@ export default function ArrearEntry({ instId, courseId, subjectId, admissionYear
     setSearchReg(searchText.trim());
   }
 
-  const rows = list.filter((r) => !searchReg || String(r.regNo).trim().toLowerCase() === searchReg.toLowerCase());
+  const sameYear = (r) => !admissionYear || String(r.admissionYear || "") === String(admissionYear).slice(0, 4);
+  const rows = list.filter((r) => sameYear(r) && (!searchReg || String(r.regNo).trim().toLowerCase() === searchReg.toLowerCase()));
+  // failed students that exist, but under another Year of Admission
+  const otherYears = [...new Set(list.filter((r) => !sameYear(r)).map((r) => r.admissionYear || "unknown"))];
 
   return (
     <>
@@ -74,7 +77,10 @@ export default function ArrearEntry({ instId, courseId, subjectId, admissionYear
                 <tr>
                   <td colSpan={10} className="empty-state">
                     <div className="table-empty">
-                      <span>{!ready ? "Select all the exam details to see the arrear students." : searchReg ? `No arrear student found with Reg No ${searchReg}.` : "No arrear students for this selection."}</span>
+                      <span>{!ready ? "Select all the exam details to see the arrear students." : searchReg ? `No arrear student found with Reg No ${searchReg}.` : "No arrear students for this selection."}
+                        {ready && otherYears.length > 0 && !searchReg && (
+                          <><br />Failed students exist for Year of Admission {otherYears.join(", ")}. Change Year of Admission to see them.</>
+                        )}</span>
                     </div>
                   </td>
                 </tr>
