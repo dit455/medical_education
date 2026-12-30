@@ -18,6 +18,7 @@ from flask import Blueprint, jsonify, request
 
 from db import get_connection
 from utils import actor_from_body
+from year_rules import year_ids_for, not_promoted_reasons
 from routes.student_reg import _find_or_create_exam_schedule, _normalize_exam_date
 
 external_marks_bp = Blueprint("external_marks", __name__)
