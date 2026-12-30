@@ -26,6 +26,14 @@ external_marks_bp = Blueprint("external_marks", __name__)
 EXTERNAL_ASSESSMENT_EXAM_TYPE_ID = 2  # tbl_exam_type_master: 2 = External Assessment
 
 
+def _master(cursor, course_subject_id):
+    """The screens send the course-subject mapping ID; tbl_student_marks.subject_id holds the
+    master subject ID (foreign key to tbl_subject_master), so translate before saving / reading."""
+    cursor.execute("SELECT subject_id FROM tbl_course_subject_map WHERE course_subject_id=%s", (course_subject_id,))
+    row = cursor.fetchone()
+    return row[0] if row else course_subject_id
+
+
 def _external_division(cursor, course_subject_id):
     cursor.execute(
         """
@@ -53,6 +61,7 @@ def get_external_marks():
     conn = get_connection()
     try:
         cursor = conn.cursor()
+        subject_id = _master(cursor, subject_id)
         cursor.execute(
             """
             SELECT student_marks_id, student_id, marks_obtain, total_marks
@@ -198,6 +207,7 @@ def _reopened(cursor, student_id, subject_id, exam_date):
 
 
 def _upsert(cursor, student_id, body, exam_type_id, marks, max_marks, exam_date, actor):
+    body = {**body, "subjectId": body.get("masterSubjectId") or body["subjectId"]}
     cursor.execute(
         "SELECT student_marks_id, marks_obtain, total_marks FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s AND exam_type_id=%s AND exam_date=%s ORDER BY student_marks_id DESC LIMIT 1",
         (student_id, body["subjectId"], exam_type_id, exam_date))
@@ -221,6 +231,7 @@ def _upsert(cursor, student_id, body, exam_type_id, marks, max_marks, exam_date,
 
 def _insert(cursor, student_id, body, exam_type_id, marks, max_marks, exam_date, actor):
     """Always a new row: the earlier attempt stays as it is."""
+    body = {**body, "subjectId": body.get("masterSubjectId") or body["subjectId"]}
     cursor.execute(
         "SELECT exam_marks_id FROM tbl_exam_marks_master WHERE course_id=%s AND subject_id=%s AND exam_type_id=%s LIMIT 1",
         (body["courseId"], body["subjectId"], exam_type_id))
@@ -263,6 +274,7 @@ def _save_all(work):
         cursor = conn.cursor()
         exam_date = _normalize_exam_date(body["examDate"])
         actor = actor_from_body(body)
+        body = {**body, "masterSubjectId": _master(cursor, body["subjectId"])}
         extra = work(cursor, body, exam_date, actor) or {}
         conn.commit()
         cursor.close()
@@ -287,7 +299,7 @@ def submit_all():
                 _upsert(cursor, r["studentId"], body, 1,
                         _check(r["internalMarks"], int_max, f"{name} internal"), int_max, exam_date, actor)
             scored = None if r.get("isAbsent") else _check(r.get("scoredMarks"), ext_max, f"{name} external")
-            save = _insert if _reopened(cursor, r["studentId"], body["subjectId"], exam_date) else _upsert
+            save = _insert if _reopened(cursor, r["studentId"], body["masterSubjectId"], exam_date) else _upsert
             save(cursor, r["studentId"], body, 2, scored, ext_max, exam_date, actor)
     return _save_all(work)
 
@@ -326,7 +338,7 @@ def upload_students():
                        student_reg_no, created_by, created_date, status_)
                        VALUES (%s,%s,%s,%s,%s,%s,NOW(),'Active')""",
                     (student_id, body["instId"], body["courseId"], body["yearId"], reg, actor))
-            keys = (student_id, body["subjectId"], exam_date)
+            keys = (student_id, body["masterSubjectId"], exam_date)
             cursor.execute(
                 "SELECT exam_type_id FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s AND exam_date=%s", keys)
             existing = {row[0] for row in cursor.fetchall()}
@@ -355,6 +367,7 @@ def undo_upload():
     conn = get_connection()
     try:
         cursor = conn.cursor()
+        subject_id = _master(cursor, subject_id)
         cursor.execute(
             "SELECT 1 FROM tbl_student_marks WHERE subject_id=%s AND exam_date=%s AND exam_type_id=2 LIMIT 1",
             (subject_id, exam_date))
@@ -392,6 +405,7 @@ def remove_unsubmitted():
     conn = get_connection()
     try:
         cursor = conn.cursor()
+        subject_id = _master(cursor, subject_id)
         removed = 0
         for student_id in body.get("studentIds", []):
             keys = (student_id, subject_id, exam_date)
@@ -505,15 +519,16 @@ def get_arrears():
         conn.close()
 
 
-def _failed_in_subject(cursor, student_id, subject_id):
+def _failed_in_subject(cursor, student_id, subject_id, master_id=None):
     """True when the student's latest internal OR latest external in this subject is below the
     pass mark, or he was absent. An internal failure counts even if no external was written yet."""
     ext_div, int_div = _division(cursor, subject_id, 2), _division(cursor, subject_id, 1)
-    ext = _latest(cursor, student_id, subject_id, 2)
+    marks_subject = master_id or subject_id  # marks are stored against the master subject
+    ext = _latest(cursor, student_id, marks_subject, 2)
     cursor.execute(
         """SELECT marks_obtain FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s
            AND exam_type_id=1 AND total_marks IS NOT NULL ORDER BY student_marks_id DESC LIMIT 1""",
-        (student_id, subject_id))
+        (student_id, marks_subject))
     internal = cursor.fetchone()
     ext_failed = bool(ext and ext_div and (ext[0] is None or float(ext[0]) < float(ext_div[1] or 0)))
     int_failed = bool(internal and int_div and (internal[0] is None or float(internal[0]) < float(int_div[1] or 0)))
@@ -691,13 +706,14 @@ def mark_updates():
             if subject not in config:
                 config[subject] = (_division(cursor, subject, 1), _division(cursor, subject, 2))
             int_div, ext_div = config[subject]
+            msub = _master(cursor, subject)
             parts = {}
             for exam_type in (1, 2):
                 # every attempt in order: the first is the original, the last one after it is the update
                 cursor.execute(
                     "SELECT student_marks_id, marks_obtain, exam_date FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s "
                     "AND exam_type_id=%s " + ("AND total_marks IS NOT NULL " if exam_type == 1 else "") +
-                    "ORDER BY student_marks_id", (sid, subject, exam_type))
+                    "ORDER BY student_marks_id", (sid, msub, exam_type))
                 attempts = cursor.fetchall()
                 parts[exam_type] = {"first": attempts[0] if attempts else None,
                                     "latest": attempts[-1] if attempts else None,
@@ -772,17 +788,18 @@ def map_from_master():
              if str(now_year.get(r[0])) != str(body["yearId"])
              and (not reg_no or str(r[2] or "").strip().lower() == reg_no)])
         actor = actor_from_body(body)
-        ctx = {"subjectId": body["subjectId"], "courseId": body["courseId"]}
+        mid = _master(cursor, body["subjectId"])
+        ctx = {"subjectId": mid, "courseId": body["courseId"]}
         for student_id in students:
             cursor.execute(
                 "SELECT 1 FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s AND exam_date=%s LIMIT 1",
-                (student_id, body["subjectId"], exam_date))
+                (student_id, mid, exam_date))
             if not cursor.fetchone():
                 _upsert(cursor, student_id, ctx, 1, None, None, exam_date, actor)  # blank row = mapped to this exam
         # students added by Reg No (failed / absent, rewriting this exam) stay in the list
         _ensure_added_table(cursor)
         cursor.execute("SELECT student_id FROM tbl_exam_added_student WHERE subject_id=%s AND exam_date=%s",
-                       (body["subjectId"], exam_date))
+                       (mid, exam_date))
         added = [r[0] for r in cursor.fetchall()]
         conn.commit()
         cursor.close()
@@ -815,15 +832,16 @@ def add_exam_student():
         cursor = conn.cursor()
         cursor.execute("SELECT student_reg_no FROM tbl_student_det WHERE student_id=%s", (body["studentId"],))
         row = cursor.fetchone()
-        if not row or not _failed_in_subject(cursor, body["studentId"], body["subjectId"]):
+        mid = _master(cursor, body["subjectId"])
+        if not row or not _failed_in_subject(cursor, body["studentId"], body["subjectId"], mid):
             raise ValueError("This student has not failed or been absent in this subject.")
         _ensure_added_table(cursor)
         cursor.execute("INSERT IGNORE INTO tbl_exam_added_student (student_id, subject_id, exam_date, added_by) VALUES (%s,%s,%s,%s)",
-                       (body["studentId"], body["subjectId"], exam_date, actor_from_body(body)))
+                       (body["studentId"], mid, exam_date, actor_from_body(body)))
         cursor.execute("SELECT 1 FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s AND exam_date=%s LIMIT 1",
-                       (body["studentId"], body["subjectId"], exam_date))
+                       (body["studentId"], mid, exam_date))
         if not cursor.fetchone():
-            _upsert(cursor, body["studentId"], {"subjectId": body["subjectId"], "courseId": body["courseId"]},
+            _upsert(cursor, body["studentId"], {"subjectId": mid, "courseId": body["courseId"]},
                     1, None, None, exam_date, actor_from_body(body))
         conn.commit()
         cursor.close()

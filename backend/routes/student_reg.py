@@ -286,12 +286,12 @@ def apply_create_internal_marks(cursor, payload, actor="system"):
     cursor.execute("SHOW TABLES LIKE 'tbl_exam_added_student'")
     if cursor.fetchone():
         cursor.execute("SELECT 1 FROM tbl_exam_added_student WHERE student_id=%s AND subject_id=%s AND exam_date=%s LIMIT 1",
-                       (payload.get("studentId"), payload.get("subjectId"), payload.get("examDate")))
+                       (payload.get("studentId"), subject_id, payload.get("examDate")))
         rewrite = bool(cursor.fetchone()) or rewrite
     keep_old = " AND total_marks IS NULL" if rewrite else ""
     cursor.execute(
         "DELETE FROM tbl_student_marks WHERE student_id = %s AND subject_id = %s AND exam_type_id = %s AND exam_date = %s" + keep_old,
-        (payload.get("studentId"), payload.get("subjectId"), INTERNAL_ASSESSMENT_EXAM_TYPE_ID, payload.get("examDate")),
+        (payload.get("studentId"), subject_id, INTERNAL_ASSESSMENT_EXAM_TYPE_ID, payload.get("examDate")),
     )
 
     cursor.execute(
