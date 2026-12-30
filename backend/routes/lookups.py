@@ -102,8 +102,10 @@ def get_exam_sems():
 def get_courses():
     # Dropdowns/pickers elsewhere want Active-only (the default). The Course
     # Master admin screen passes include_inactive=1 so it can show every
-    # course, Inactive ones included, with their real status.
+    # course, Inactive ones included, with their real status. It also passes
+    # include_deleted=1 so soft-deleted courses can be restored.
     include_inactive = request.args.get("include_inactive") == "1"
+    include_deleted = request.args.get("include_deleted") == "1"
     conn = get_connection()
     try:
         cursor = conn.cursor()
@@ -113,10 +115,11 @@ def get_courses():
             FROM tbl_course_master c
             LEFT JOIN tbl_course_category_master cc ON cc.course_category_id = c.course_category_id
         """
-        if not include_inactive:
-            query += " WHERE c.status_ = 1"
-        else:
-            query += " WHERE COALESCE(c.status_, 1) <> 2"
+        if not include_deleted:
+            if not include_inactive:
+                query += " WHERE c.status_ = 1"
+            else:
+                query += " WHERE COALESCE(c.status_, 1) <> 2"
         cursor.execute(query)
         rows = cursor.fetchall()
         cursor.close()

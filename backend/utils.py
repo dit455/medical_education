@@ -2,7 +2,7 @@
 
 
 # status_ values: 1 = Active, 0 = Inactive, 2 = Deleted (soft delete - the row
-# stays in the database but is hidden from every list and dropdown).
+# stays in the database but is hidden from dropdowns and non-admin lists).
 DELETED = 2
 
 
