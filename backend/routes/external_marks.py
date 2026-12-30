@@ -67,10 +67,15 @@ def get_external_marks():
             SELECT student_marks_id, student_id, marks_obtain, total_marks
             FROM tbl_student_marks
             WHERE subject_id = %s AND exam_type_id = %s AND exam_date = %s
+            ORDER BY student_marks_id
             """,
             (subject_id, exam_type_id, exam_date),
         )
         rows = cursor.fetchall()
+        if exam_type_id == 1:
+            # a blank row (made by Upload from Master) is ignored once the student has approved marks
+            scored = {r[1] for r in rows if r[3] is not None}
+            rows = [r for r in rows if r[3] is not None or r[1] not in scored]
         _ensure_added_table(cursor)
         reopened = {r[1] for r in rows if exam_type_id == 2 and _reopened(cursor, r[1], subject_id, exam_date)}
         cursor.close()
