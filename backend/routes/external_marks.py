@@ -462,7 +462,7 @@ def _arrears_for(cursor, reg_no):
     """A subject is an arrear when the latest External is failed or Absent,
     or the latest Internal is below its pass mark."""
     cursor.execute(
-        """SELECT d.student_id, d.student_name, i.inst_name, c.course_desc
+        """SELECT d.student_id, d.student_name, i.inst_name, c.course_desc, e.course_id
            FROM tbl_student_det d
            JOIN tbl_student_enrol e ON e.student_id = d.student_id
            LEFT JOIN tbl_inst_master i ON i.inst_id = e.inst_id
@@ -471,19 +471,30 @@ def _arrears_for(cursor, reg_no):
     student = cursor.fetchone()
     if not student:
         return None, []
-    cursor.execute("SELECT DISTINCT subject_id FROM tbl_student_marks WHERE student_id=%s AND exam_type_id=2", (student[0],))
+    # marks are stored against the master subject; any subject with Internal or External marks counts
+    cursor.execute("SELECT DISTINCT subject_id FROM tbl_student_marks WHERE student_id=%s "
+                   "AND (exam_type_id=2 OR total_marks IS NOT NULL)", (student[0],))
     arrears = []
-    for (subject_id,) in cursor.fetchall():
-        ext_div, int_div = _division(cursor, subject_id, 2), _division(cursor, subject_id, 1)
-        if not ext_div:
-            continue
-        ext = _latest(cursor, student[0], subject_id, 2)
+    for (master_id,) in cursor.fetchall():
+        # the screens know this subject by its course-subject mapping id (Year / Semester wise)
         cursor.execute(
-            """SELECT marks_obtain FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s
+            "SELECT course_subject_id FROM tbl_course_subject_map WHERE course_id=%s AND subject_id=%s "
+            "AND COALESCE(status_, 1) <> 2 ORDER BY year_id, sem_id", (student[4], master_id))
+        csids = [r[0] for r in cursor.fetchall()] or [master_id]
+        ext_div = int_div = None
+        for csid in csids:
+            ext_div, int_div = _division(cursor, csid, 2), _division(cursor, csid, 1)
+            if ext_div or int_div:
+                break
+        if not ext_div and not int_div:
+            continue
+        ext = _latest(cursor, student[0], master_id, 2)
+        cursor.execute(
+            """SELECT marks_obtain, exam_date FROM tbl_student_marks WHERE student_id=%s AND subject_id=%s
                AND exam_type_id=1 AND total_marks IS NOT NULL ORDER BY student_marks_id DESC LIMIT 1""",
-            (student[0], subject_id))
+            (student[0], master_id))
         internal = cursor.fetchone()
-        ext_failed = ext[0] is None or float(ext[0]) < float(ext_div[1] or 0)
+        ext_failed = bool(ext and ext_div and (ext[0] is None or float(ext[0]) < float(ext_div[1] or 0)))
         int_failed = bool(internal and int_div and (internal[0] is None or float(internal[0]) < float(int_div[1] or 0)))
         if not (ext_failed or int_failed):
             continue
@@ -491,17 +502,20 @@ def _arrears_for(cursor, reg_no):
             """SELECT s.subject_desc, y.year_desc FROM tbl_course_subject_map m
                JOIN tbl_subject_master s ON s.subject_id = m.subject_id
                LEFT JOIN tbl_year_master y ON y.year_id = m.year_id
-               WHERE m.course_subject_id=%s""", (subject_id,))
+               WHERE m.course_subject_id=%s""", (csids[0],))
         subject = cursor.fetchone() or ("", "")
+        prev = (ext[1] if ext and ext_failed else None) or (internal[1] if internal else None) or (ext[1] if ext else None)
         arrears.append({
-            "subjectId": subject_id, "subject": subject[0], "year": subject[1],
-            "previousExam": ext[1].strftime("%b %Y") if ext[1] else "",
-            "previousDate": str(ext[1])[:10],
-            "previousExternal": None if ext[0] is None else float(ext[0]),
+            "subjectId": csids[0], "subjectIds": csids, "masterSubjectId": master_id,
+            "subject": subject[0], "year": subject[1],
+            "previousExam": prev.strftime("%b %Y") if prev else "",
+            "previousDate": str(prev)[:10] if prev else "",
+            "externalEntered": bool(ext),
+            "previousExternal": None if not ext or ext[0] is None else float(ext[0]),
             "internalMarks": float(internal[0]) if internal and internal[0] is not None else None,
             "internalAbsent": bool(internal and internal[0] is None),
             "externalFailed": ext_failed, "internalFailed": int_failed,
-            "totalMarks": float(ext_div[0]), "passMarks": float(ext_div[1] or 0),
+            "totalMarks": float(ext_div[0]) if ext_div else None, "passMarks": float(ext_div[1] or 0) if ext_div else None,
             "internalTotal": float(int_div[0]) if int_div else None,
             "internalPass": float(int_div[1] or 0) if int_div else None,
         })
@@ -569,7 +583,7 @@ def arrear_student():
         # no Year / Year of Admission check: a failed student rewrites with whatever batch is writing now
         cursor.execute("SELECT student_id, student_name FROM tbl_student_det WHERE student_reg_no = %s LIMIT 1", (reg_no,))
         student = cursor.fetchone()
-        failed = _failed_in_subject(cursor, student[0], int(subject_id))
+        failed = _failed_in_subject(cursor, student[0], int(subject_id), _master(cursor, subject_id))
         cursor.close()
         if not failed:
             return jsonify({"error": f"{student[1]} has not failed or been absent in this subject, so cannot be added."}), 400
@@ -605,7 +619,7 @@ def arrear_students():
         out = []
         for reg_no in regs:
             student, arrears = _arrears_for(cursor, reg_no)
-            item = next((a for a in arrears if str(a["subjectId"]) == str(subject_id)), None)
+            item = next((a for a in arrears if str(subject_id) in [str(x) for x in a["subjectIds"]]), None)
             if item:
                 out.append({"studentId": student[0], "regNo": reg_no, "name": student[1], **item})
         cursor.close()
@@ -646,7 +660,7 @@ def submit_arrear():
         student, arrears = _arrears_for(cursor, str(body["regNo"]).strip())
         if not student:
             raise ValueError("Reg No not found.")
-        pending = {a["subjectId"]: a for a in arrears}
+        pending = {c: a for a in arrears for c in a["subjectIds"]}
         actor = actor_from_body(body)
         cursor.execute("SELECT course_id FROM tbl_student_enrol WHERE student_id=%s LIMIT 1", (student[0],))
         course_id = cursor.fetchone()[0]
@@ -656,7 +670,7 @@ def submit_arrear():
             if not item:
                 raise ValueError("This subject is not an arrear for the student.")
             name = item["subject"]
-            ctx = {"subjectId": r["subjectId"], "courseId": course_id}
+            ctx = {"subjectId": item["masterSubjectId"], "courseId": course_id}
             has = lambda v: v not in (None, "")
             ext_given = item["externalFailed"] and (r.get("isAbsent") or has(r.get("scoredMarks")))
             int_given = item["internalFailed"] and (r.get("isInternalAbsent") or has(r.get("internalMarks")))

@@ -87,9 +87,9 @@ export default function ArrearEntry({ instId, courseId, subjectId, admissionYear
                   <td data-label="Internal Scored" style={a.internalFailed ? failStyle : undefined}>{a.internalAbsent ? "Absent" : a.internalMarks ?? "-"}</td>
                   <td data-label="Internal Total / Pass">{a.internalTotal ?? "-"} / {a.internalPass ?? "-"}</td>
                   <td data-label="Internal Result" style={{ color: a.internalFailed ? "#b00020" : "#1e7e34", fontWeight: 700 }}>{a.internalFailed ? "Fail" : "Pass"}</td>
-                  <td data-label="External Scored" style={a.externalFailed ? failStyle : undefined}>{a.previousExternal ?? "Absent"}</td>
-                  <td data-label="External Total / Pass">{a.totalMarks} / {a.passMarks}</td>
-                  <td data-label="External Result" style={{ color: a.externalFailed ? "#b00020" : "#1e7e34", fontWeight: 700 }}>{a.externalFailed ? (a.previousExternal == null ? "Absent" : "Fail") : "Pass"}</td>
+                  <td data-label="External Scored" style={a.externalFailed ? failStyle : undefined}>{!a.externalEntered ? "-" : a.previousExternal ?? "Absent"}</td>
+                  <td data-label="External Total / Pass">{a.totalMarks ?? "-"} / {a.passMarks ?? "-"}</td>
+                  <td data-label="External Result" style={{ color: a.externalFailed ? "#b00020" : "#1e7e34", fontWeight: 700 }}>{!a.externalEntered ? "-" : a.externalFailed ? (a.previousExternal == null ? "Absent" : "Fail") : "Pass"}</td>
                 </tr>
               ))}
             </tbody>

@@ -125,7 +125,7 @@ export default function ArrearMarks({ username, examType, onExamType, initialReg
                         onChange={(e) => setInternal((p) => ({ ...p, [a.subjectId]: e.target.value }))} />
                     </td>
                     <td data-label="External Scored" style={a.externalFailed ? { color: "#b00020", fontWeight: 700 } : undefined}>
-                      {a.previousExternal ?? "Absent"}{a.externalFailed ? " (Fail)" : ""}
+                      {!a.externalEntered ? "-" : a.previousExternal ?? "Absent"}{a.externalFailed ? " (Fail)" : ""}
                     </td>
                     <td data-label="External Total / Pass">{a.totalMarks} / {a.passMarks}</td>
                     <td data-label="External Attendance">
